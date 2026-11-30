@@ -17,7 +17,7 @@ jobs:
           # the diffed range. fetch-depth 0 gives commitlint the full history.
           fetch-depth: 0
       - name: Validate commit messages and pull request title
-        uses: wagoid/commitlint-github-action@v2
+        uses: wagoid/commitlint-github-action@v6
         with:
           configPath: ./.commitlintrc.json
           fail_on_pr_title: true
