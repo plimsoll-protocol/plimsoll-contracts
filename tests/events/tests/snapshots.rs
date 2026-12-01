@@ -415,6 +415,8 @@ fn covered_vault_event_schema_matches_the_snapshot() {
             10_000u32,
             DAY,
             Tier::IssuerSigned,
+            Address::generate(&f.env),
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);

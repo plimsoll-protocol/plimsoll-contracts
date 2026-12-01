@@ -2,6 +2,8 @@
 //! while the asset is not covered according to the coverage ledger. Large
 //! withdrawals require a secondary approver, regardless of coverage status.
 #![no_std]
+// The deployment ABI and its generated Soroban wrapper take seven arguments plus Env.
+#![allow(clippy::too_many_arguments)]
 
 use plimsoll_types::{
     CoverageLedgerClient, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,

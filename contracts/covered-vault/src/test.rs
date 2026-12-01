@@ -5,11 +5,7 @@ use coverage_ledger::{CoverageLedger, CoverageLedgerClient as LedgerClient, Ledg
 use plimsoll_types::Role;
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
-    token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env, IntoVal, String,
-
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     xdr::{ContractEvent, ContractEventBody},
     Address, BytesN, Env, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
@@ -281,7 +277,15 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
     let ledger = env.register(FlakyLedger, ());
     let vault_id = env.register(
         CoveredVault,
-        (ledger, sac.clone(), 10_000u32, DAY, Tier::IssuerSigned),
+        (
+            ledger,
+            sac.clone(),
+            10_000u32,
+            DAY,
+            Tier::IssuerSigned,
+            Address::generate(&env),
+            50 * UNIT,
+        ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
     let user = Address::generate(&env);
