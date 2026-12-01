@@ -3,24 +3,14 @@
 #![no_std]
 
 use plimsoll_types::{
-    PendingUpgrade, RegistryRole, ReporterInfo, Role, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-
-    PendingUpgrade, ReporterInfo, ReporterMetadata, Role, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
-    PendingUpgrade, ReporterEntry, ReporterInfo, ReporterMetadata, Role,
-    DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,
-    PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
-    PendingReporter, PendingUpgrade, ReporterInfo, ReporterMetadata, Role, INSTANCE_EXTEND_TO,
-    INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
-    PendingUpgrade, ReporterEntry, ReporterInfo, ReporterMetadata, Role,
-    DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,
-    PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
-    PendingReporter, PendingUpgrade, ReporterInfo, ReporterMetadata, Role, INSTANCE_EXTEND_TO,
-    INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    PendingReporter, PendingUpgrade, ReporterEntry, ReporterInfo, ReporterMetadata, ReporterStatus,
+    RegistryRole, Role, DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, Address, BytesN, ContractExecutable, Env, String, Vec,
+    panic_with_error, token::TokenClient, Address, Bytes, BytesN, ContractExecutable, Env, String,
+    Symbol, Vec,
 };
 
 const MAX_NAME_LEN: u32 = 64;
@@ -37,15 +27,6 @@ contractmeta!(
     val = "https://github.com/plimsoll-protocol/plimsoll-contracts"
 );
 
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error,
-    token::TokenClient, Address, Bytes, BytesN, ContractExecutable, Env, String, Symbol,
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, Address,
-    Bytes, BytesN, ContractExecutable, Env, String, Symbol, Vec,
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error,
-    token::TokenClient, Address, Bytes, BytesN, ContractExecutable, Env, String, Symbol,
-};
-
-const MAX_NAME_LEN: u32 = 64;
 const MAX_WEBSITE_URI_LEN: u32 = 256;
 const MAX_CONTACT_HASH_LEN: u32 = 64;
 /// Holding period (in seconds) within which distinct watcher disputes accrue
@@ -64,11 +45,8 @@ enum DataKey {
     ReporterIndex,
     /// Unix-timestamp at which the reporter's registration expires.
     Expiry(Address),
+    ReporterGraceLedgers(Address),
     ReporterDisplayName(Address),
-    /// Unix-timestamp at which the reporter's registration expires.
-    Expiry(Address),
-    ReporterDisplayName(Address),
-
     Metadata(Address),
     Stake(Address),
     PendingUpgrade,
@@ -77,6 +55,13 @@ enum DataKey {
     MaxReporters,
     DisputeQuorum,
     Dispute(BytesN<32>),
+    PendingReporter(Address),
+    Tags(Address),
+    Category(Symbol),
+    Ledger,
+    Score(Address),
+    DisplayName(Address),
+    Reporters,
 }
 
 #[contracttype]
@@ -94,25 +79,6 @@ pub struct DisputeRecord {
     pub watchers: Vec<Address>,
     pub opened_at: u64,
     pub status: DisputeStatus,
-    PendingReporter(Address),
-    /// A reporter's self-assigned category tags.
-    Tags(Address),
-    /// Reverse index: reporters currently holding a given category tag.
-    Category(Symbol),
-    /// The coverage-ledger contract trusted to report post/retract outcomes
-    /// for reputation scoring. Kept separate from `Admin` since it names a
-    /// contract, not an account, and may be rotated independently.
-    Ledger,
-    /// A reporter's reputation score. Kept in its own key, like `Stake`,
-    /// rather than added to `ReporterInfo`: changing that struct's field
-    /// list would change the encoding of every existing reporter entry.
-    Score(Address),
-    DisplayName(Address),
-    MaxReporters,
-    PendingReporter(Address),
-    /// Every reporter ever registered and not since revoked, in registration
-    /// order. Append-only, so stored keys keep their discriminants.
-    Reporters,
 }
 
 #[contracterror]
@@ -153,15 +119,10 @@ pub struct ReporterExpirySet {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterExpirySet {
+pub struct ReporterGraceLedgersSet {
     #[topic]
     pub reporter: Address,
-    pub expires_at: u64,
-    InvalidConfirmWindow = 6,
-    PendingRegistrationNotFound = 7,
-    RegistrationExpired = 8,
-    TooManyTags = 8,
-    UntrustedLedger = 9,
+    pub grace_ledgers: u32,
 }
 
 #[contractevent]
@@ -222,6 +183,10 @@ pub struct StakeRequirementSet {
     #[topic]
     pub stake_asset: Address,
     pub min_stake_stroops: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StakeChanged {
     #[topic]
     pub reporter: Address,
@@ -241,6 +206,10 @@ pub struct AdminTransferred {
 pub struct MaxReportersSet {
     #[topic]
     pub max: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterTagsUpdated {
     #[topic]
     pub reporter: Address,
@@ -291,7 +260,12 @@ pub struct RoleAssigned {
     #[topic]
     pub assignee: Address,
     pub tier: RegistryRole,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisputeQuorumSet {
+    #[topic]
     pub quorum: u32,
 }
 
@@ -300,6 +274,10 @@ pub struct DisputeQuorumSet {
 pub struct RoleRevoked {
     #[topic]
     pub assignee: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReportDisputed {
     #[topic]
     pub report_id: BytesN<32>,
@@ -350,6 +328,16 @@ fn read_index(env: &Env) -> Vec<Address> {
 
 fn write_index(env: &Env, index: &Vec<Address>) {
     let key = DataKey::ReporterIndex;
+    if index.is_empty() {
+        env.storage().persistent().remove(&key);
+        return;
+    }
+    env.storage().persistent().set(&key, index);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+}
+
 /// Addresses the registry has entries for, in the order they were first
 /// registered. Reading an existing index extends its TTL like `get_reporter`.
 fn reporters(env: &Env) -> Vec<Address> {
@@ -393,6 +381,8 @@ fn index_remove(env: &Env, reporter: &Address) {
         index.remove(position);
         write_index(env, &index);
     }
+}
+
 fn meets_minimum_stake(env: &Env, reporter: &Address) -> bool {
     let minimum = env
         .storage()
@@ -411,6 +401,8 @@ fn meets_minimum_stake(env: &Env, reporter: &Address) -> bool {
         None => return false,
     };
     TokenClient::new(env, &asset).balance(reporter) >= minimum
+}
+
 /// The admin's per-asset reporter cap, or `DEFAULT_MAX_REPORTERS_PER_ASSET`
 /// while it has not been set. A registry upgraded from v0.1 has no stored
 /// value, so it answers the default without a migration.
@@ -648,22 +640,6 @@ impl ReporterRegistry {
         .publish(&env);
     }
 
-    /// Add a reporter, or change an existing reporter's role and name.
-    ///
-    /// If `reporter` already exists, `added_at` is preserved; otherwise it is
-    /// set to the current ledger timestamp.
-    ///
-    /// # Arguments
-    /// * `reporter` - the address being registered or updated
-    /// * `role` - `Auditor`, `Transcriber`, or `SupplyPoster`
-    /// * `name` - display name, 1–64 bytes
-    ///
-    /// # Errors
-    /// * [`RegistryError::InvalidName`] when `name` is empty or longer than 64 bytes
-    ///
-    /// # Events
-    /// * [`ReporterSet`] on success
-    pub fn set_reporter(env: Env, reporter: Address, role: Role, name: String) {
     pub fn set_stake_requirement(env: Env, stake_asset: Address, min_stake_stroops: i128) {
         admin(&env).require_auth();
         if min_stake_stroops < 0 {
@@ -757,6 +733,7 @@ impl ReporterRegistry {
         admin(&env).require_auth();
         require_valid_name(&env, &name);
         write_reporter(&env, &reporter, role, &name);
+        index_add(&env, &reporter);
         bump_instance(&env);
     }
 
@@ -1387,6 +1364,8 @@ impl ReporterRegistry {
             .saturating_add(limit.min(MAX_REPORTERS_PAGE_LIMIT))
             .min(len);
         index.slice(start..end)
+    }
+
     /// Set or update the Unix-timestamp after which `reporter` is considered
     /// inactive. The comparison in `is_reporter_active` is always against
     /// `env.ledger().timestamp()` (not `ledger().sequence()`).
@@ -1401,6 +1380,47 @@ impl ReporterRegistry {
         }
         let key = DataKey::Expiry(reporter.clone());
         env.storage().persistent().set(&key, &expires_at);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Reporter(reporter.clone()),
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
+        bump_instance(&env);
+        ReporterExpirySet {
+            reporter,
+            expires_at,
+        }
+        .publish(&env);
+    }
+
+    /// Set how many ledgers after expiry this reporter may continue posting.
+    pub fn set_reporter_grace_ledgers(env: Env, reporter: Address, grace_ledgers: u32) {
+        admin(&env).require_auth();
+        let reporter_key = DataKey::Reporter(reporter.clone());
+        if !env.storage().persistent().has(&reporter_key) {
+            panic_with_error!(&env, RegistryError::ReporterNotFound);
+        }
+
+        let key = DataKey::ReporterGraceLedgers(reporter.clone());
+        env.storage().persistent().set(&key, &grace_ledgers);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        env.storage().persistent().extend_ttl(
+            &reporter_key,
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
+        bump_instance(&env);
+        ReporterGraceLedgersSet {
+            reporter,
+            grace_ledgers,
+        }
+        .publish(&env);
+    }
     /// Transfer admin rights to `new_admin`. Requires both current and new
     /// admin to authorise.
     ///
@@ -1426,6 +1446,8 @@ impl ReporterRegistry {
         env.storage().instance().set(&DataKey::MaxReporters, &max);
         bump_instance(&env);
         MaxReportersSet { max }.publish(&env);
+    }
+
     /// Set the caller reporter's optional human-readable display name.
     pub fn set_reporter_name(env: Env, reporter: Address, name: Symbol) {
         reporter.require_auth();
@@ -1446,29 +1468,57 @@ impl ReporterRegistry {
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         bump_instance(&env);
-        ReporterExpirySet {
-            reporter,
-            expires_at,
-        }
-        .publish(&env);
     }
 
-    /// Returns `true` when `reporter` exists in the registry and either has no
-    /// expiry or its expiry has not yet been reached on the current ledger
-    /// timestamp. The expiry is compared against `env.ledger().timestamp()`
-    /// (a Unix second-resolution clock), not against `ledger().sequence()`.
-    pub fn is_reporter_active(env: Env, reporter: Address) -> bool {
-        if !env
-            .storage()
-            .persistent()
-            .has(&DataKey::Reporter(reporter.clone()))
-        {
-            return false;
+    /// Returns the reporter's posting status based on registration and expiry.
+    pub fn is_reporter_active(env: Env, reporter: Address) -> ReporterStatus {
+        let reporter_key = DataKey::Reporter(reporter.clone());
+        if !env.storage().persistent().has(&reporter_key) {
+            return ReporterStatus::Inactive;
         }
-        let key = DataKey::Expiry(reporter);
-        match env.storage().persistent().get::<_, u64>(&key) {
-            None => true,
-            Some(expires_at) => env.ledger().timestamp() < expires_at,
+
+        env.storage().persistent().extend_ttl(
+            &reporter_key,
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
+
+        let grace_key = DataKey::ReporterGraceLedgers(reporter.clone());
+        let grace_ledgers = match env.storage().persistent().get::<_, u32>(&grace_key) {
+            Some(grace_ledgers) => {
+                env.storage().persistent().extend_ttl(
+                    &grace_key,
+                    PERSISTENT_THRESHOLD,
+                    PERSISTENT_EXTEND_TO,
+                );
+                grace_ledgers
+            }
+            None => 0,
+        };
+
+        let expiry_key = DataKey::Expiry(reporter);
+        let expires_at = match env.storage().persistent().get::<_, u64>(&expiry_key) {
+            Some(expires_at) => {
+                env.storage().persistent().extend_ttl(
+                    &expiry_key,
+                    PERSISTENT_THRESHOLD,
+                    PERSISTENT_EXTEND_TO,
+                );
+                expires_at
+            }
+            None => return ReporterStatus::Active,
+        };
+        let now = env.ledger().timestamp();
+        if now < expires_at {
+            return ReporterStatus::Active;
+        }
+        let grace_expires_at = expires_at.saturating_add(
+            u64::from(grace_ledgers).saturating_mul(SECONDS_PER_LEDGER),
+        );
+        if now < grace_expires_at {
+            ReporterStatus::GracePeriod
+        } else {
+            ReporterStatus::Inactive
         }
     }
 

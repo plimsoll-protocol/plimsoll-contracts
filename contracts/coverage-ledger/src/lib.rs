@@ -4,46 +4,16 @@
 #![no_std]
 
 use plimsoll_types::{
-    coverage_bps as compute_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo,
-    PendingUpgrade, RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot,
-    SupplyTokenClient, Tier, DAY_IN_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
-    SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
-    coverage_bps, AssetRecord, Coverage, CoverageSnapshot, PendingUpgrade, RegistryClient,
-    attestation::encode_coverage_attestation, coverage_bps, AssetRecord, Coverage, CoverageStatus,
-    CoveredInfo, PendingUpgrade, RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot,
-    SupplyTokenClient, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS,
-    MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER,
-    UPGRADE_DELAY_LEDGERS,
-};
-use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, token, Address, BytesN, ContractExecutable, Env, Executable, String, Vec,
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Bytes, BytesN, ContractExecutable, Env, Executable, String, Vec,
-    coverage_bps, AssetRecord, Coverage, CoverageStatus, PendingUpgrade, RegistryClient,
-    coverage_bps, AssetRecord, Coverage, CoverageSnapshot, PendingUpgrade, RegistryClient,
-    ReserveReport, Role, SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
-    UPGRADE_DELAY_LEDGERS,
-    coverage_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
-    RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier,
+    attestation::encode_coverage_attestation, coverage_bps as compute_bps, AssetRecord, Coverage,
+    CoverageSnapshot, CoverageStatus, CoveredInfo, PendingUpgrade, RegistryClient, ReporterStatus,
+    ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier, DAY_IN_LEDGERS,
     INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,};
-    coverage_bps, AssetRecord, Coverage, CoverageStatus, PendingUpgrade, RegistryClient,
-    ReserveReport, Role, SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
-    UPGRADE_DELAY_LEDGERS,
+    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, BytesN, ContractExecutable, Env, Executable, String, Symbol, Vec,
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, token, Address, BytesN, ContractExecutable, Env, Executable, String, Vec,
-};
-use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Bytes, BytesN, ContractExecutable, Env, Executable, String, Vec,
+    panic_with_error, token, Address, Bytes, BytesN, ContractExecutable, Env, Executable, String,
+    Symbol, Vec,
 };
 
 const MAX_URI_LEN: u32 = 256;
@@ -991,10 +961,16 @@ fn validate_post_reserve(
         Some(asset) => asset,
         None => return Err(LedgerError::AssetNotListed),
     };
+    let registry = RegistryClient::new(env, &registry(env));
+    if reporter != &asset.issuer
+        && registry.is_reporter_active(reporter) == ReporterStatus::Inactive
+    {
+        return Err(LedgerError::NotReporter);
+    }
     let tier = if reporter == &asset.issuer {
         Tier::IssuerSigned
     } else {
-        match RegistryClient::new(env, &registry(env)).role_of(reporter) {
+        match registry.role_of(reporter) {
             Some(Role::Auditor) => Tier::AuditorSigned,
             Some(Role::Transcriber) => Tier::Transcribed,
             _ => return Err(LedgerError::NotReporter),
@@ -1405,15 +1381,6 @@ impl CoverageLedger {
     ) -> Tier {
         reporter.require_auth();
         require_not_paused(&env);
-        let asset = require_listed(&env, &sac);
-        let tier = if speaks_for_issuer(&env, &sac, &asset.issuer, &reporter) {
-            Tier::IssuerSigned
-        } else {
-            match RegistryClient::new(&env, &registry(&env)).role_of(&reporter) {
-                Some(Role::Auditor) => Tier::AuditorSigned,
-                Some(Role::Transcriber) => Tier::Transcribed,
-                _ => panic_with_error!(&env, LedgerError::NotReporter),
-            }
         let tier = match validate_post_reserve(&env, &reporter, &sac, amount, as_of, &doc_uri) {
             Ok(tier) => tier,
             Err(error) => panic_with_error!(&env, error),
@@ -1498,6 +1465,7 @@ impl CoverageLedger {
                 sac: sac.clone(),
                 report: report.clone(),
             },
+        );
         write_persistent(
             &env,
             &DataKey::ReportPostedLedger(sac.clone(), tier, reporter.clone()),
@@ -1560,6 +1528,11 @@ impl CoverageLedger {
             .get::<_, AssetRecord>(&DataKey::Asset(asset.clone()))
             .ok_or(LedgerError::AssetNotListed)?;
         let registry = RegistryClient::new(&env, &registry(&env));
+        if reporter != record.issuer
+            && registry.is_reporter_active(&reporter) == ReporterStatus::Inactive
+        {
+            return Err(LedgerError::NotReporter);
+        }
         let tier = if reporter == record.issuer {
             Tier::IssuerSigned
         } else {

@@ -45,6 +45,7 @@ it exists to show the integration in about 100 lines.
 | --- | --- | --- |
 | `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3`, `Watcher = 4` |
 | `Tier` | `u32` enum | `Transcribed = 1`, `IssuerSigned = 2`, `AuditorSigned = 3` (ordered: higher is stronger) |
+| `ReporterStatus` | `u32` enum | `Active = 1`, `GracePeriod = 2`, `Inactive = 3` |
 | `CoverageStatus` | `u32` enum | `Uncovered = 0`, `Stale = 1`, `Covered = 2` (ordered: higher is better) |
 | `ReporterInfo` | struct | `role: Role`, `name: String`, `added_at: u64` |
 | `ReporterMetadata` | struct | `name: Option<Symbol>`, `website_uri: Option<String>`, `contact_hash: Option<Bytes>` |
@@ -232,6 +233,7 @@ Decides who may speak. Holds no money.
 | `DisputeQuorum` | instance | `u32` (absent means `1`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
 | `ReporterIndex` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in the order they were first indexed |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` (defaults to `0`) |
 
 | `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
 
@@ -445,22 +447,33 @@ Rules:
 
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 
-### Reporter expiry (issue #92)
+### Reporter expiry and grace period (issues #92 and #140)
 
 An admin may set a Unix-timestamp expiry on any registered reporter with
-`set_expiry`. The view `is_reporter_active` returns `false` once
-`env.ledger().timestamp() >= expires_at`; the comparison is always against the
-**ledger timestamp** (`u64`, Unix seconds), never against the ledger sequence
-number (`u32`). A reporter with no expiry entry is permanently active.
+`set_expiry` and an individual grace period in ledgers with
+`set_reporter_grace_ledgers`. The grace period is stored per reporter in a
+separate persistent key so the existing `ReporterInfo` encoding remains
+unchanged. A missing grace-period key means zero ledgers. Each ledger is
+treated as five seconds, matching `SECONDS_PER_LEDGER`.
+
+`is_reporter_active` returns `Active` before expiry, `GracePeriod` from the
+expiry timestamp (inclusive) until `expires_at + grace_ledgers * 5` (exclusive),
+and `Inactive` thereafter. A reporter with no expiry entry is `Active`; an
+unknown or revoked reporter is `Inactive`. Expiry remains based on the
+**ledger timestamp** (`u64`, Unix seconds), not the ledger sequence (`u32`).
+The coverage ledger permits reserve reports from `Active` and `GracePeriod`
+reporters, and rejects `Inactive` reporters as `NotReporter`.
 
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Expiry(Address)` | persistent, TTL extended on write | `u64` (Unix timestamp) |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` |
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `set_expiry(reporter: Address, expires_at: u64)` | admin | `()` | `ReporterNotFound` | `reporter_expiry_set {reporter} expires_at` |
-| `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
+| `set_reporter_grace_ledgers(reporter: Address, grace_ledgers: u32)` | admin | `()` | `ReporterNotFound` | `reporter_grace_ledgers_set {reporter} grace_ledgers` |
+| `is_reporter_active(reporter: Address)` | — | `ReporterStatus` | — | — |
 
 ## coverage-ledger
 

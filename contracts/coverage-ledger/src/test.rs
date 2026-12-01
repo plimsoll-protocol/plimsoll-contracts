@@ -4311,6 +4311,23 @@ fn can_post_report_allows_every_reporting_identity() {
 }
 
 #[test]
+fn reserve_posting_is_allowed_during_grace_and_rejected_after_it() {
+    let f = listed();
+    f.registry.set_expiry(&f.auditor, &T0);
+    f.registry.set_reporter_grace_ledgers(&f.auditor, &2);
+
+    assert_eq!(can_post(&f, &f.auditor), Ok(()));
+    assert_eq!(try_post_now(&f, &f.auditor), Ok(()));
+
+    f.env.ledger().set_timestamp(T0 + 10);
+    assert_eq!(can_post(&f, &f.auditor), Err(LedgerError::NotReporter));
+    assert_eq!(
+        try_post_now(&f, &f.auditor),
+        Err(LedgerError::NotReporter)
+    );
+}
+
+#[test]
 fn can_post_report_rejects_an_unlisted_asset() {
     let f = setup();
     assert_eq!(can_post(&f, &f.auditor), Err(LedgerError::AssetNotListed));
