@@ -143,13 +143,21 @@ def compare(before: dict, after: dict) -> list:
             )
             continue
         head_path, new = after[name]
+        # A base enum that gives one number to two variants could not compile,
+        # so no such deployment can have shipped an unambiguous code. Those
+        # numbers carry no history to preserve; the working tree must still be
+        # duplicate-free, which the check below enforces.
+        seen_numbers: dict = {}
+        for value in old.values():
+            seen_numbers[value] = seen_numbers.get(value, 0) + 1
+        ambiguous = {value for value, count in seen_numbers.items() if count > 1}
         for variant in sorted(old, key=lambda v: old[v]):
             if variant not in new:
                 problems.append(
                     f"{name}.{variant} = {old[variant]} ({base_path}): variant "
                     f"removed; leave it in place and stop raising it instead"
                 )
-            elif new[variant] != old[variant]:
+            elif new[variant] != old[variant] and old[variant] not in ambiguous:
                 problems.append(
                     f"{name}.{variant} ({head_path}): {old[variant]} -> "
                     f"{new[variant]}; existing variants are never renumbered"

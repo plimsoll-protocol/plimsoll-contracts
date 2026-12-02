@@ -108,9 +108,8 @@ The first supply post on testnet was
 | data | `doc_uri` | `String` (at most 256 characters) |
 
 The tier is a topic, so a reader can subscribe to auditor-signed reports alone.
-The contract decides the tier from who signed: the asset's own issuer account
-or the delegate it appointed, a registered auditor, or a registered
-transcriber. `as_of` is the date the
+The contract decides the tier from who signed: the asset's own issuer account,
+a registered auditor, or a registered transcriber. `as_of` is the date the
 reserve figure describes, which is what freshness is judged on; the ledger
 timestamp when it was posted is stored on chain as `posted_at` but is not in the
 event.
@@ -120,29 +119,6 @@ Testnet, issuer-signed, 10,200,000 PUSD as of 2026-10-05:
 Auditor-signed, 10,150,000 as of 2026-10-04:
 [`b434db8d…`](https://stellar.expert/explorer/testnet/tx/b434db8d240502176ef22f066a1d16ad3e9a4e9c35a283d0e2837bede3a811ce).
 
-### `issuer_delegate_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `issuer_delegate_set` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-| data | `delegate` | `Address` |
-
-Raised by `set_issuer_delegate` with `Some(delegate)`, which the asset's
-issuer must authorise. From then on `delegate` posts at `IssuerSigned` for
-`sac`, and a previous delegate's issuer-signed figures stop counting. No
-testnet example yet.
-
-### `issuer_delegate_cleared`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `issuer_delegate_cleared` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-
-Raised by `set_issuer_delegate` with `None`. The cleared delegate can no longer
-post for `sac`, and its issuer-signed figures stop counting. No testnet example
-yet.
 ### `reserve_retracted`
 
 | | Name | Type |
@@ -189,6 +165,19 @@ watcher sees the admin asserting the state either way.
 | data | `by` | `Address` (account) |
 
 Raised by `unpause()` after the flag is cleared.
+
+### `max_coverage_bps_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `max_coverage_bps_updated` | `Symbol` |
+| data | `max_coverage_bps` | `u32` |
+
+Raised by `set_max_coverage_bps` after the ceiling is stored. New
+`post_reserve` calls above it fail with `CoverageAboveCeiling`; figures stored
+before the change are not touched. Absent configuration means
+`MAX_PLAUSIBLE_BPS` (1,000,000 bps), the same ceiling the plausibility check
+uses.
 
 ### `native_supply_enabled`
 
@@ -249,9 +238,6 @@ No data map. Raised by `cancel_upgrade`, which clears the pending proposal.
 
 Raised both when a reporter is first registered and when its role or name
 changes, so a reader should treat it as an upsert keyed on `reporter`.
-`set_reporter` raises one; `batch_register` raises one per entry, in entry
-order, so a reader sees the same events whether the admin onboarded reporters
-one at a time or in one transaction.
 
 Testnet: the indexer's supply poster was registered in
 [`f4681dc3…`](https://stellar.expert/explorer/testnet/tx/f4681dc3ea065f770a1e715f1f43ae08171e40ef9cb6228c791d12c45a5b1c34)
@@ -261,17 +247,6 @@ Testnet: the indexer's supply poster was registered in
 [`6f9bce5a…`](https://stellar.expert/explorer/testnet/tx/6f9bce5af1b52dc53058c3d172591a36cb3b4e1839c726a56aca0a83ae3fd4ee)
 (`role = 2`).
 
-### `stake_requirement_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `stake_requirement_set` | `Symbol` |
-| topic 1 | `stake_asset` | `Address` (contract) |
-| data | `min_stake_stroops` | `i128` |
-
-Raised by `set_stake_requirement` whenever the admin changes the XLM SAC or
-minimum balance. Consumers should treat the event as the latest configured
-balance requirement; it does not represent XLM held by the registry.
 ### `reporter_registration_proposed`
 
 | | Name | Type |
@@ -354,17 +329,6 @@ treat the reporter's reports as inactive from this event until a later
 `reporter_set` gives the role back. The indexer leaves the history in place. No
 testnet example: nothing has been revoked on the demo deployment.
 
-### `max_reporters_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `max_reporters_set` | `Symbol` |
-| topic 1 | `max` | `u32` |
-
-No data map. Raised by `set_max_reporters` with the new registry-level cap on
-how many reporters one asset may hold. The cap itself is a view: read
-`max_reporters()` for the value in force, including the default of 20 that no
-event reports.
 ### `dispute_quorum_set`
 
 | | Name | Type |
@@ -463,8 +427,6 @@ deposit has been made while coverage was failing.
 | data | `amount` | `i128` |
 | data | `balance_after` | `i128` |
 
-Withdrawal is not gated on coverage. Amounts above the configured threshold
-also require the vault's secondary approver. No testnet example yet.
 Raised when a queued withdrawal is executed. Withdrawal is not gated on
 coverage: a depositor can always leave once any configured delay has elapsed.
 No testnet example yet.
@@ -481,26 +443,6 @@ No testnet example yet.
 Raised by `request_withdraw` after the request is stored. A new request for the
 same address replaces the previous request and restarts the delay; changing the
 configured delay does not affect a request already queued.
-
-### `vault_admin_proposed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `vault_admin_proposed` | `Symbol` |
-| topic 1 | `new_admin` | `Address` |
-
-No data map. Raised by `propose_admin` when the current vault admin proposes a
-new admin address.
-
-### `vault_admin_transferred`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `vault_admin_transferred` | `Symbol` |
-| topic 1 | `old_admin` | `Address` |
-| topic 2 | `new_admin` | `Address` |
-
-No data map. Raised by `accept_admin` when the proposed admin accepts the role.
 
 ### `vault_admin_proposed`
 
@@ -547,11 +489,8 @@ pasted:
 | `supply_posted` | `AAAADwAAAA1zdXBwbHlfcG9zdGVkAAAA` |
 | `reserve_posted` | `AAAADwAAAA5yZXNlcnZlX3Bvc3RlZAAA` |
 | `reporter_set` | `AAAADwAAAAxyZXBvcnRlcl9zZXQ=` |
-| `stake_requirement_set` | `AAAADwAAABVzdGFrZV9yZXF1aXJlbWVudF9zZXQ=` |
-
 | `reporter_metadata_updated` | `AAAADwAAABlyZXBvcnRlcl9tZXRhZGF0YV91cGRhdGVk` |
 | `reporter_revoked` | `AAAADwAAABByZXBvcnRlcl9yZXZva2Vk` |
-| `max_reporters_set` | `AAAADwAAABFtYXhfcmVwb3J0ZXJzX3NldA==` |
 | `admin_transferred` | `AAAADwAAABFhZG1pbl90cmFuc2ZlcnJlZAAAAA==` |
 | `upgrade_proposed` | `AAAADwAAABB1cGdyYWRlX3Byb3Bvc2Vk` |
 | `upgrade_executed` | `AAAADwAAABB1cGdyYWRlX2V4ZWN1dGVk` |

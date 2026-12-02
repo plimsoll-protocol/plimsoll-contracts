@@ -99,6 +99,15 @@
       }
     },
     {
+      "name": "max_coverage_bps_updated",
+      "topics": [
+        "max_coverage_bps_updated"
+      ],
+      "data": {
+        "max_coverage_bps": 20000
+      }
+    },
+    {
       "name": "asset_delisted",
       "topics": [
         "asset_delisted",

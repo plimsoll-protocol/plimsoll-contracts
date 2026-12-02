@@ -28,7 +28,7 @@ plimsoll-types   (library crate: shared types, cross-contract client traits)
       │
       ├── reporter-registry   (no contract dependencies)
       │
-      ├── coverage-ledger     ──calls──▶ reporter-registry.role_of, max_reporters
+      ├── coverage-ledger     ──calls──▶ reporter-registry.role_of
       │                       ──calls──▶ <SAC>.name
       │
       └── covered-vault       ──calls──▶ coverage-ledger.is_covered
@@ -43,14 +43,12 @@ it exists to show the integration in about 100 lines.
 
 | Type | Kind | Fields / variants |
 | --- | --- | --- |
-| `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3`, `Watcher = 4` |
+| `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3` |
 | `Tier` | `u32` enum | `Transcribed = 1`, `IssuerSigned = 2`, `AuditorSigned = 3` (ordered: higher is stronger) |
 | `CoverageStatus` | `u32` enum | `Uncovered = 0`, `Stale = 1`, `Covered = 2` (ordered: higher is better) |
 | `ReporterInfo` | struct | `role: Role`, `name: String`, `added_at: u64` |
 | `ReporterMetadata` | struct | `name: Option<Symbol>`, `website_uri: Option<String>`, `contact_hash: Option<Bytes>` |
-| `ReporterEntry` | struct | `reporter: Address`, `role: Role`, `name: String` |
 | `AssetRecord` | struct | `sac: Address`, `code: String`, `issuer: Address`, `listed_at: u64` |
-| `AssetRecord` | struct | `sac: Address`, `code: String`, `issuer: Address`, `listed_at: u64`, `display_name: Option<Symbol>` |
 | `SupplySnapshot` | struct | `amount: i128`, `ledger: u32`, `timestamp: u64`, `breakdown_hash: BytesN<32>`, `poster: Address` |
 | `ReserveReport` | struct | `amount: i128`, `as_of: u64`, `posted_at: u64`, `tier: Tier`, `reporter: Address`, `doc_hash: BytesN<32>`, `doc_uri: String` |
 | `Coverage` | struct | `bps: u32`, `supply: i128`, `reserves: i128`, `tier: Tier`, `supply_ledger: u32`, `supply_timestamp: u64`, `report_as_of: u64` |
@@ -130,19 +128,11 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 
 | Entry | Extended by |
 | --- | --- |
-| `Admin`, `MaxReporters` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `set_reporter`, `batch_register`, `revoke`, `top_up_stake`, `reduce_stake`, `set_max_reporters` |
-| `Reporter(Address)` (persistent) | `set_reporter` / `batch_register` (write), `get_reporter` / `role_of` (read) |
 | `Admin` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `set_reporter`, `register_reporter`, `confirm_registration`, `cleanup_expired_registration`, `revoke` |
 | `Reporter(Address)` (persistent) | `set_reporter` / `confirm_registration` (write), `get_reporter` / `role_of` (read) |
 | `PendingReporter(Address)` (persistent) | `register_reporter` (write), `get_pending_reporter` (read), `confirm_registration` / `cleanup_expired_registration` / `revoke` (remove) |
 | `Admin` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `set_reporter`, `revoke`, `top_up_stake`, `reduce_stake` |
-| `Reporters` (persistent) | `set_reporter`, `revoke` (write), `reporter_count` (read) |
 | `Reporter(Address)` (persistent) | `set_reporter` (write), `get_reporter` / `role_of` (read) |
-| `ReporterDisplayName(Address)` (persistent) | optional `Symbol`; `set_reporter_name` (write), `get_reporter_name` (read) |
-
-| `Admin` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `set_reporter`, `register_reporter`, `confirm_registration`, `cleanup_expired_registration`, `revoke` |
-| `Reporter(Address)` (persistent) | `set_reporter` / `confirm_registration` (write), `get_reporter` / `role_of` (read) |
-| `PendingReporter(Address)` (persistent) | `register_reporter` (write), `get_pending_reporter` (read), `confirm_registration` / `cleanup_expired_registration` / `revoke` (remove) |
 | `Metadata(Address)` (persistent) | `update_reporter_metadata` (write), `get_reporter_metadata` (read) |
 | `DisplayName(Address)` (persistent) | `set_reporter_name` (write), `get_reporter_name` (read) |
 | `Stake(Address)` (persistent) | `top_up_stake`, `reduce_stake` (write), `stake_of` (read) |
@@ -153,22 +143,12 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | --- | --- |
 | `Admin`, `Registry`, `Paused` (instance) | `__constructor`, `transfer_admin`, `list_asset`, `post_supply`, `post_reserve`, `pause`, `unpause`, `propose_upgrade`, `execute_upgrade`, `cancel_upgrade` |
 | `Asset(Address)` (persistent) | `list_asset` (write), `get_asset`, `last_updated` (existence read) |
-| `MinDocUriLen` (instance) | `set_min_doc_uri_len` (write); `post_reserve` reads it, and `min_doc_uri_len` reads it without extending the instance TTL |
-| `Asset(Address)` (persistent) | `list_asset` (write), `get_asset` (read) |
 | `Supply(Address)` (persistent) | `post_supply` (write), `get_supply`, `coverage`, `is_covered`, `is_covered_at`, `coverage_status` (read) |
 | `SupplyPostedLedger(Address)` (persistent) | `post_supply` (write), `is_covered_at`, `historical_coverage_bps` (read) |
 | `NativeSupply(Address)` (persistent) | `enable_native_supply` (write), `native_supply_token`, `coverage`, `is_covered`, `coverage_status` (read) |
 | `Report(Address, Tier)` (persistent) | `post_reserve` (write), `get_report`, `get_reports`, `get_all_reports`, `last_updated`, `get_all_latest_reports`, `coverage`, `is_covered`, `is_covered_at`, `coverage_status` (read) |
 | `ReportPostedLedger(Address, Tier, Address)` (persistent) | `post_reserve` (write), `is_covered_at`, `historical_coverage_bps` (read) |
 | `Assets` (persistent) | `list_asset` (write), `asset_reporter_pairs`, `get_all_latest_reports` (read) |
-| `Report(Address, Tier)` (persistent) | `post_reserve` (write), `get_report`, `get_reports`, `coverage`, `is_covered`, `is_covered_at`, `coverage_status` (read) |
-| `ReportPostedLedger(Address, Tier, Address)` (persistent) | `post_reserve` (write), `is_covered_at` (read) |
-
-`get_coverage_snapshot` is the one historical query that extends nothing: it
-reads `Supply`, `SupplyPostedLedger`, `Reporters`, `ReportBy` and
-`ReportPostedLedger` without touching their TTLs (see
-[storage.md](storage.md)).
-| `Assets` (persistent) | `list_asset` (write), `asset_reporter_pairs` (read) |
 
 **covered-vault**
 
@@ -222,28 +202,14 @@ Decides who may speak. Holds no money.
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Admin` | instance | `Address` |
-| `StakeAsset` | instance | `Address` (native XLM SAC) |
-| `MinStakeStroops` | instance | `i128` |
-| `MaxReporters` | instance | `u32` (default `20`) |
-| `PendingUpgrade` | instance | `PendingUpgrade` |
-| `DisputeQuorum` | instance | `u32` (absent means `1`) |
-| `MaxReporters` | instance | `u32` (default `20`) |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 | `DisputeQuorum` | instance | `u32` (absent means `1`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
-| `ReporterIndex` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in the order they were first indexed |
-
-| `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
-
-| `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
-| `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
-
 | `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
 | `Dispute(BytesN<32>)` | persistent, TTL extended on write and read | `DisputeRecord` |
 | `DisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
-| `Reporters` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in first-registration order |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 
 **Functions**
@@ -253,17 +219,11 @@ Decides who may speak. Holds no money.
 | `__constructor(admin: Address)` | — | — | — | — |
 | `admin()` | — | `Address` | — | — |
 | `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64) | `reporter_set {reporter} role, name` |
-| `set_stake_requirement(stake_asset: Address, min_stake_stroops: i128)` | admin | `()` | `InvalidStakeAmount` | `stake_requirement_set {stake_asset} min_stake_stroops` |
-| `register_reporter(reporter: Address, name: String)` | reporter | `()` | `InvalidName`, `ReporterAlreadyRegistered`, `InsufficientStake` | `reporter_set {reporter} SupplyPoster, name` |
-| `has_minimum_stake(reporter: Address)` | — | `bool` | — | — |
-| `min_stake_stroops()` | — | `i128` | — | — |
-| `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
 | `register_reporter(reporter: Address, role: Role, name: String, confirm_window_ledgers: u32)` | admin | `()` | `InvalidName` (len 0 or > 64), `InvalidConfirmWindow` (0) | `reporter_registration_proposed {reporter} role, name, expires_at_ledger` |
 | `confirm_registration(reporter: Address)` | reporter | `()` | `PendingRegistrationNotFound`, `RegistrationExpired` | `reporter_registration_confirmed {reporter} role, name` |
 | `cleanup_expired_registration(reporter: Address)` | — | `bool` | — | `reporter_registration_expired {reporter}` (when expired) |
 | `get_pending_reporter(reporter: Address)` | — | `Option<PendingReporter>` | — | — |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_revoked {reporter}` |
-| `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `stake_changed {reporter} old_stake, new_stake` (if stake > 0), `reporter_revoked {reporter}` |
 | `top_up_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake` |
 | `reduce_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake` |
@@ -274,106 +234,20 @@ Decides who may speak. Holds no money.
 | `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
 | `get_reporter(reporter: Address)` | — | `Option<ReporterInfo>` | — | — |
-| `reporter_count()` | — | `u32` | — | — |
-| `reporters(start: u32, limit: u32)` | — | `Vec<Address>` | — | — |
-| `max_reporters()` | — | `u32` | — | — |
-| `set_max_reporters(max: u32)` | admin | `()` | `InvalidMaxReporters` (zero) | `max_reporters_set {max}` |
-| `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
-| `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
 | `set_dispute_quorum(quorum: u32)` | admin | `()` | `InvalidQuorum` (`quorum == 0`) | `dispute_quorum_set quorum` |
 | `dispute_quorum()` | — | `u32` | — | — |
 | `dispute_report(watcher: Address, report_id: BytesN<32>)` | watcher | `DisputeStatus` | `DuplicateDispute`, `DisputeAlreadyRejected`, `HoldingPeriodElapsed` | `report_disputed {report_id} watcher, dispute_count`, plus `report_rejected {report_id} dispute_count` when quorum is met |
 | `get_dispute(report_id: BytesN<32>)` | — | `Option<DisputeRecord>` | — | — |
-| `max_reporters()` | — | `u32` | — | — |
-| `set_max_reporters(max: u32)` | admin | `()` | `InvalidMaxReporters` (zero) | `max_reporters_set {max}` |
-| `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
-| `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
-| `reporter_count()` | — | `u32` (reporters with a live registration) | — | — |
 | `transfer_admin(new_admin: Address)` | admin and new_admin | `()` | — | `admin_transferred {new_admin}` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
 | `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
 | `cancel_upgrade()` | admin | `()` | `UpgradeNotProposed` | `upgrade_cancelled {wasm_hash}` |
 | `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
-| `version()` | — | `u32` | — | — |
-
-Rules:
-
-- `set_reporter` appends the reporter to `ReporterIndex` if it is not already
-  there. Changing an existing reporter's role or name leaves its position
-  unchanged.
-- `revoke` removes the reporter from `ReporterIndex`; the reporters after it
-  move up one place, so the order stays first-indexed order.
-- `reporter_count()` is the length of `ReporterIndex`.
-- `reporters(start, limit)` returns up to `min(limit, 100)` addresses from
-  `ReporterIndex` starting at position `start`, and an empty list when `start`
-  is past the end.
-- Soroban cannot enumerate storage keys, so a deployment upgraded from a
-  version without `ReporterIndex` starts with an empty index. Reporters
-  registered before the upgrade join it when the admin calls `set_reporter`
-  for them again with their current role and name.
-- `version()` returns the contract's `VERSION` constant, raised on every
-  behavioural change. The wasm also carries `description` and `repository`
-  entries in its contract metadata.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-
-Rules:
-
-- `set_stake_requirement` configures the native XLM Stellar Asset Contract and
-  a non-negative minimum balance in stroops. The admin supplies the network's
-  native XLM SAC address.
-- `register_reporter` lets an address register itself only as a `SupplyPoster`.
-  It requires the reporter's auth, rejects an address already in the registry,
-  and checks that its current XLM balance meets `MinStakeStroops`.
-- `has_minimum_stake` compares the reporter's current XLM balance with the
-  configured minimum. `coverage-ledger.post_supply` checks it on every post,
-  so a reporter that later falls below the requirement cannot submit a
-  snapshot. This is a balance requirement, not a transfer or custody of XLM.
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
-The display name is stored separately from `ReporterInfo` so existing reporter
-records remain decodable. Soroban `Symbol` values are limited to 32 characters.
 
 Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InsufficientStake = 5`, `InvalidStakeAmount = 6`,
-`ReporterAlreadyRegistered = 7`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-Rules:
-
-- `set_stake_requirement` configures the native XLM Stellar Asset Contract and
-  a non-negative minimum balance in stroops. The admin supplies the network's
-  native XLM SAC address.
-- `register_reporter` lets an address register itself only as a `SupplyPoster`.
-  It requires the reporter's auth, rejects an address already in the registry,
-  and checks that its current XLM balance meets `MinStakeStroops`.
-- `has_minimum_stake` compares the reporter's current XLM balance with the
-  configured minimum. `coverage-ledger.post_supply` checks it on every post,
-  so a reporter that later falls below the requirement cannot submit a
-  snapshot. This is a balance requirement, not a transfer or custody of XLM.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InsufficientStake = 5`, `InvalidStakeAmount = 6`,
-`ReporterAlreadyRegistered = 7`.
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
-The display name is stored separately from `ReporterInfo` so existing reporter
-records remain decodable. Soroban `Symbol` values are limited to 32 characters.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`InvalidMaxReporters = 8`, `EmptyBatch = 9`.
 `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
 `InvalidQuorum = 6`, `DuplicateDispute = 7`, `DisputeAlreadyRejected = 8`,
 `HoldingPeriodElapsed = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
 `InvalidConfirmWindow = 6`, `PendingRegistrationNotFound = 7`,
 `RegistrationExpired = 8`.
 
@@ -386,11 +260,6 @@ for `post_reserve` or `post_supply`. Expired pending entries are cleaned up by
 `cleanup_expired_registration`, which removes the entry and emits
 `reporter_registration_expired`.
 `InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`.
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`InvalidMaxReporters = 8`, `EmptyBatch = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidQuorum = 6`, `DuplicateDispute = 7`, `DisputeAlreadyRejected = 8`,
-`HoldingPeriodElapsed = 9`.
 
 Reporter metadata is optional and lives under its own `Metadata(Address)` key,
 not in `ReporterInfo`. A reporter registered before metadata existed therefore
@@ -409,58 +278,11 @@ symbol cannot be constructed or passed in). `get_reporter_name` returns
 `None` until a name is set, and `revoke` removes the name with the other
 entries. `set_reporter` does not touch it.
 
-The `Reporters` index is what makes `reporter_count` possible without an
-enumeration primitive: `set_reporter` appends an address the first time it is
-registered (a later role or name change is not a second reporter), and
-`revoke` removes it. The index entry is deleted with the last reporter, so an
-empty registry leaves no index behind. `reporter_count` counts the indexed
-addresses whose `Reporter(Address)` entry is still present, so the answer
-follows the registrations rather than the index. TTL expiry does not remove a
-reporter: an archived persistent entry is restored when a transaction touches
-it (see [storage.md](storage.md)), so `revoke` is the only way a registration
-stops counting.
-
 Tracked stake lives under `Stake(Address)` and defaults to `0` when absent.
 `top_up_stake` and `reduce_stake` require positive `amount` (`> 0`), and
 `reduce_stake` removes the key when the balance reaches `0`. Both emit
 `stake_changed {reporter} old_stake, new_stake` after the state change.
-Rules:
-
-- **Batch registration.** `batch_register` is `set_reporter` for a list: the
-  same name rule per entry, the same upsert (an existing reporter keeps its
-  `added_at` and changes role and name), and one `reporter_set` event per
-  entry. Every entry is validated before the first is written, and a failed
-  call reverts the transaction, so the batch is all or nothing. An empty list
-  is refused with `EmptyBatch` rather than silently doing nothing. Duplicate
-  addresses in one batch apply in order; the last entry wins. Metadata and
-  stake are untouched, exactly as with `set_reporter`.
-- **The per-asset reporter cap.** `max_reporters()` is the registry-level cap
-  on how many reporters one asset may hold, default
-  `DEFAULT_MAX_REPORTERS_PER_ASSET = 20`, set with `set_max_reporters` and read
-  by the coverage ledger when a reporter posts for an asset for the first
-  time. The registry does not know which assets a reporter will speak for, so
-  it stores the setting and does not enforce it: `set_reporter` and
-  `batch_register` cannot bypass it, because the ledger applies it at post
-  time. See [the coverage-ledger rules](#rules-1).
-
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
-
-### Reporter expiry (issue #92)
-
-An admin may set a Unix-timestamp expiry on any registered reporter with
-`set_expiry`. The view `is_reporter_active` returns `false` once
-`env.ledger().timestamp() >= expires_at`; the comparison is always against the
-**ledger timestamp** (`u64`, Unix seconds), never against the ledger sequence
-number (`u32`). A reporter with no expiry entry is permanently active.
-
-| Key | Storage | Value |
-| --- | --- | --- |
-| `Expiry(Address)` | persistent, TTL extended on write | `u64` (Unix timestamp) |
-
-| Function | Auth | Returns | Errors | Event |
-| --- | --- | --- | --- | --- |
-| `set_expiry(reporter: Address, expires_at: u64)` | admin | `()` | `ReporterNotFound` | `reporter_expiry_set {reporter} expires_at` |
-| `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
 
 ## coverage-ledger
 
@@ -474,8 +296,8 @@ Records what was said, and answers coverage questions.
 | `Registry` | instance | `Address` |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 | `TtlGrace` | instance | `u32` (ledger count; default 0) |
+| `MaxCoverageBps` | instance | `u32` (basis points; absent means `MAX_PLAUSIBLE_BPS = 1_000_000`) |
 | `Paused` | instance | `bool` (absent means not paused) |
-| `MinDocUriLen` | instance | `u32`: shortest `doc_uri` accepted. Absent means `DEFAULT_MIN_DOC_URI_LEN = 10` |
 | `Asset(Address)` | persistent | `AssetRecord` |
 | `Supply(Address)` | persistent | `SupplySnapshot` (latest only) |
 | `NativeSupply(Address)` | persistent | `Address`: the SEP-41 token queried for supply when the opt-in is set |
@@ -483,14 +305,8 @@ Records what was said, and answers coverage questions.
 | `Reporters(Address, Tier)` | persistent | `Vec<Address>`: the reporters with a `ReportBy` entry at that tier, in the order they first posted; at most `MAX_REPORTERS_PER_TIER = 4` |
 | `Assets` | persistent | `Vec<Address>`: every listed asset, in listing order. The `asset_reporter_pairs` index |
 | `Report(Address, Tier)` | persistent | `ReserveReport`: the v0.1 layout (one per tier). Read until migrated, never written; see [Upgrading a v0.1 deployment](#upgrading-a-v01-deployment) |
-| `IssuerDelegate(Address)` | persistent | `Address`: the account the asset's issuer appointed to post `IssuerSigned` reports for it; absent when none is set |
-| `RecentReports` | persistent | `Vec<RecentReport>`: the most recently posted reports across all assets, newest first, capped at 50 |
-| `Dispute(Address, u64)` | persistent | `DisputeRecord`: an active dispute keyed by `(sac, as_of)` |
-| `DisputeHold` | instance | `u32`: number of ledgers a disputed report is frozen for (default: `DAY_IN_LEDGERS`) |
-
-`RecentReport` is a local `#[contracttype]` struct `{ sac: Address, report: ReserveReport }`.
-`DisputeRecord` is a local `#[contracttype]` struct `{ disputer: Address, hold_until_ledger: u32 }`.
 | `Alias(Address)` | persistent | `Address`: maps a deprecated asset SAC to its successor SAC |
+
 Every reporter keeps their own figure. Two auditors' reports coexist, and a
 transcriber who posts a later `as_of` adds a fresher figure without erasing
 anyone else's. The key includes the tier as well as the reporter so that a
@@ -500,9 +316,7 @@ old entry stops counting by the rule below.
 
 A stored report **counts** while its reporter is still entitled to its tier:
 
-- `IssuerSigned`: while the reporter is the asset's issuer (fixed by the asset
-  record, so always) or the asset's current issuer delegate. A delegate the
-  issuer has cleared or replaced no longer speaks for the figures it posted.
+- `IssuerSigned`: always. The issuer is fixed by the asset record.
 - `AuditorSigned`: while `registry.role_of(reporter) == Some(Auditor)`.
 - `Transcribed`: while `registry.role_of(reporter) == Some(Transcriber)`.
 
@@ -510,9 +324,7 @@ So `reporter-registry.revoke` takes a bad actor's figures out of
 `coverage`, `is_covered`, `get_report` and `get_reports` in the same
 transaction, with no second admin action, and restoring the role with
 `set_reporter` brings them back. Issuer-signed reports never depend on the
-registry; `set_issuer_delegate` does the same for a delegate's figures,
-taking them out when the delegate is cleared or replaced and bringing them
-back if it is appointed again. The reports are not deleted when the reporter is revoked; they stay
+registry. The reports are not deleted when the reporter is revoked; they stay
 in storage until their slot is reclaimed (see the cap rule) and their history
 is in events either way.
 
@@ -533,30 +345,14 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | --- | --- | --- | --- | --- |
 | `__constructor(admin: Address, registry: Address)` | — | — | — | — |
 | `list_asset(sac: Address)` | none (permissionless) | `AssetRecord` | `NotAStellarAsset`, `AlreadyListed` | `asset_listed {sac} code, issuer` |
-| `post_supply(poster: Address, sac: Address, amount: i128, ledger: u32, breakdown_hash: BytesN<32>)` | poster | `()` | `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` | `supply_posted {sac} amount, ledger, breakdown_hash, poster` |
 | `batch_delist(assets: Vec<Address>)` | admin | `()` | — | `asset_delisted {sac}` for each listed asset removed |
 | `post_supply(poster: Address, sac: Address, amount: i128, ledger: u32, breakdown_hash: BytesN<32>)` | poster | `()` | `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger`, `LedgerTooOld` | `supply_posted {sac} amount, ledger, breakdown_hash, poster` |
-| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `TooManyReporters`, `TooManyReportersPerAsset` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
-| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `TooManyReporters` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
-| `set_issuer_delegate(sac: Address, delegate: Option<Address>)` | asset's issuer | `()` | `AssetNotListed` | `issuer_delegate_set {sac} delegate` when `Some`, `issuer_delegate_cleared {sac}` when `None` |
-| `get_issuer_delegate(sac: Address)` | — | `Option<Address>` | — | — |
-| `can_post_report(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
-| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `TooManyReporters` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
+| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `CoverageAboveCeiling`, `TooManyReporters` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
 | `retract_reserve(reporter: Address, sac: Address)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportToRetract` | `reserve_retracted {sac, tier} reporter, as_of` |
-| `can_post_report(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
 | `get_asset(sac)` | — | `Option<AssetRecord>` | — | — |
 | `get_supply(sac)` | — | `Option<SupplySnapshot>` | — | — |
 | `get_report(sac, tier: Tier)` | — | `Option<ReserveReport>` (the freshest report at that tier that counts) | — | — |
 | `get_reports(sac)` | — | `Vec<ReserveReport>` (every stored report that counts: strongest tier first, then first-post order within a tier) | — | — |
-| `get_recent_reports(n: u32)` | — | `Vec<RecentReport>` (the min(n, 50) most recently posted reports across all assets, newest first) | — | — |
-| `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
-| `coverage_bps(sac: Address, max_age: u64)` | — | `Option<u128>` (basis-point coverage as u128; `None` when no live report or supply is within `max_age` seconds) | — | — |
-| `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
-| `dispute_report(watcher: Address, sac: Address, as_of: u64)` | watcher (must have `Role::Watcher`) | `()` | `AssetNotListed`, `NotAWatcher`, `AlreadyDisputed` | `report_disputed {sac, as_of} disputer, hold_until_ledger` |
-| `get_dispute_status(sac: Address, as_of: u64)` | — | `Option<DisputeRecord>` | — | — |
-| `resolve_dispute(sac: Address, as_of: u64)` | admin | `()` | `DisputeNotFound` | `dispute_resolved {sac, as_of}` |
-| `set_dispute_hold(n: u32)` | admin | `()` | — | — |
-| `get_dispute_hold()` | — | `u32` | — | — |
 | `can_post_report(reporter: Address, asset: Address)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `TooManyReporters` | — |
 | `get_all_reports(sac)` | — | `Vec<ReserveReport>` (live, non-expired counting reports, strongest tier first, capped at `MAX_ALL_REPORTS = 20`) | — | — |
 | `last_updated(asset: Address)` | — | `Option<u64>` (the ledger timestamp of the asset's most recent reserve post; `None` when unlisted or never reported) | — | — |
@@ -565,34 +361,26 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `reporter_last_post(reporter: Address, asset: Address)` | — | `Option<u64>` (the ledger timestamp of that reporter's most recent post for the asset) | — | — |
 | `asset_reporter_pairs(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, Address)>` (up to `MAX_PAIRS_PER_CALL = 50` (asset, reporter) pairs) | — | — |
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
-| `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
-| `sign_coverage(asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `Bytes` | — | — |
-
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
 | `set_ttl_grace(admin: Address, grace_ledgers: u32)` | admin | `()` | — | `ttl_grace_updated grace_ledgers` |
 | `ttl_grace()` | — | `u32` | — | — |
+| `set_max_coverage_bps(max_coverage_bps: u32)` | admin | `()` | — | `max_coverage_bps_updated max_coverage_bps` |
+| `max_coverage_bps()` | — | `u32` | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | `Paused` | — |
 | `is_covered_at(sac, min_bps: u32, max_age: u64, min_tier: Tier, as_of_ledger: u32)` | — | `bool` | `FutureLedger`, `Paused` | — |
 | `coverage_status(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
-| `get_coverage_snapshot(sac, as_of_ledger: u32)` | — | `Option<Coverage>` (the ratio as it stood at that ledger) | `FutureLedger` | — |
-| `set_min_doc_uri_len(min_len: u32)` | admin | `()` | `InvalidUri` (above `MAX_URI_LEN`) | — |
-| `min_doc_uri_len()` | — | `u32` (`0` when the floor is disabled) | — | — |
 | `pause()` / `unpause()` | admin | `()` | — | `paused` / `unpaused` `by` |
 | `is_paused()` | — | `bool` | — | — |
 | `enable_native_supply(sac, token: Address)` | admin | `()` | `AssetNotListed` | `native_supply_enabled {sac} token` |
 | `native_supply_token(sac)` | — | `Option<Address>` | — | — |
 | `alias_asset(old: Address, new: Address)` | admin | `()` | `AssetNotListed` (either SAC unlisted), `SelfAlias` | `asset_aliased {old, new}` |
-| `get_alias(asset: Address)` | — | `Option<Address>` | — | — || `registry()` / `admin()` | — | `Address` | — | — |
-| `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
-| `set_ttl_grace(admin: Address, grace_ledgers: u32)` | admin | `()` | — | `ttl_grace_updated grace_ledgers` |
-| `ttl_grace()` | — | `u32` | — | — |
+| `get_alias(asset: Address)` | — | `Option<Address>` | — | — |
 | `registry()` / `admin()` | — | `Address` | — | — |
 | `transfer_admin(new_admin)` | admin and new_admin | `()` | — | `admin_transferred` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
 | `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
 | `cancel_upgrade()` | admin | `()` | `UpgradeNotProposed` | `upgrade_cancelled {wasm_hash}` |
 | `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
-| `version()` | — | `u32` | — | — |
 
 Rules:
 
@@ -603,26 +391,14 @@ Rules:
   "native"`) is rejected: it has no issuer and no reserves.
 - `post_reserve` tier resolution: if `reporter == asset.issuer` the tier is
   `IssuerSigned` (the classic issuer account signs the Soroban auth entry).
-  If a delegate is set for the asset via `set_issuer_delegate` and
-  `reporter == delegate`, the tier is also `IssuerSigned`. Otherwise the
-  registry role decides: `Auditor → AuditorSigned`, `Transcriber →
-  Transcribed`. A `SupplyPoster` or unknown address gets `NotReporter`.
-  The report's `reporter` field records the delegate's address when a delegate
-  posts; consumers infer `IssuerSigned` from the tier and that the reporter is
-  the delegate, not the issuer itself.
-- `set_issuer_delegate` needs the asset's issuer account to authorise, so only
-  the issuer can appoint, replace or clear its delegate. There is at most one
-  delegate per asset; setting a new one replaces the old.
-- `version()` returns the contract's `VERSION` constant, raised on every
-  behavioural change. The wasm also carries `description` and `repository`
-  entries in its contract metadata.
+  Otherwise the registry role decides: `Auditor → AuditorSigned`,
+  `Transcriber → Transcribed`. A `SupplyPoster` or unknown address gets
+  `NotReporter`.
 - Supply snapshots must move forward: `ledger` strictly greater than the stored
   one and not greater than the current ledger. Reports per tier must move
   forward per reporter: `as_of` strictly greater than that reporter's stored
   report at that tier, and not in the future. Another reporter's report at the
   same tier does not make a figure stale.
-- Before accepting a supply snapshot, `post_supply` verifies that the poster
-  still has at least the reporter registry's configured native XLM balance.
 - A supply snapshot's `ledger` must be no more than 720 ledgers behind the
   current ledger. This is approximately one hour at Stellar's usual five
   seconds per ledger; the sequence-number bound avoids treating a fresh
@@ -637,6 +413,12 @@ Rules:
   `FutureTimestamp`, `StaleReport`, `ImplausibleAmount`) are not covered,
   so `Ok(())` means the reporter may post to the asset, not that any given
   figure will be accepted.
+- `post_reserve` refuses a figure whose coverage would exceed the admin-set
+  `max_coverage_bps` ceiling with `CoverageAboveCeiling`, after the
+  plausibility window check. The default ceiling is `MAX_PLAUSIBLE_BPS`, so an
+  unconfigured ledger accepts anything the window allows. Lowering the
+  ceiling changes no stored figure; it only governs new reports. Ceilings
+  cannot make a report valid where `ImplausibleAmount` already refuses it.
 - `retract_reserve` resolves the reporter's tier exactly as `post_reserve`
   does, then removes only that reporter's stored report at that tier. If no
   such report exists, it fails with `NoReportToRetract`. Retraction frees the
@@ -650,20 +432,6 @@ Rules:
   tier is still full it fails with `TooManyReporters`. A maintainer frees a
   slot by revoking a reporter. The cap bounds what `coverage` reads, and so
   what every `is_covered` caller pays.
-- On top of the per-tier caps, `post_reserve` enforces the registry's cap on
-  how many reporters one asset may hold. A reporter new to the asset -- no
-  stored report for it at any tier -- is refused with
-  `TooManyReportersPerAsset` when the asset already holds
-  `reporter-registry.max_reporters()` distinct reporters. Before failing, the
-  ledger drops the entries of reporters who no longer count at every tier. The
-  cap counts reporters, not entries: a reporter whose role changed and who now
-  posts at a new tier keeps their slot, and the asset's issuer occupies one
-  like anyone else. A v0.1 `Report(sac, tier)` entry counts until its tier is
-  migrated. When both caps apply, `TooManyReporters` (the tier) is checked
-  first. The setting defaults to `DEFAULT_MAX_REPORTERS_PER_ASSET = 20`, above
-  the twelve entries the per-tier caps allow (four at each of three tiers), so
-  it only binds once an admin lowers it. It is the knob for bounding how many
-  figures `get_reports` walks.
 - `post_reserve` rejects a figure whose coverage against the stored supply
   would fall outside `MIN_PLAUSIBLE_BPS = 1` (0.01%) to
   `MAX_PLAUSIBLE_BPS = 1_000_000` (10,000%), with `ImplausibleAmount`. Amounts
@@ -675,13 +443,6 @@ Rules:
   `amount == 0` is always allowed: no reserves at all is a statement the
   protocol exists to be able to carry, and unlike a small non-zero figure it
   cannot be the result of a unit slip.
-
-- `can_post_report` applies the same reporter, asset, amount, URI, timestamp,
-  plausibility, freshness and reporter-cap checks as `post_reserve`, but does
-  not change report, index or contract configuration values. It returns the
-  first applicable `LedgerError`, or `Ok(())`. The reporter-registry role
-  lookup still follows the registry's persistent TTL policy. Because the check
-  and the later post are separate calls, state can change between them.
 - `coverage(sac, min_tier)` picks, among the stored reports at tiers
   `>= min_tier` that count, the one with the latest `as_of`. Ties go to the
   higher tier, then to the reporter who first posted at that tier. It returns
@@ -703,37 +464,6 @@ Rules:
   asset has opted in to a native supply source (see below).
 - `is_covered` is true only if `coverage` is `Some`, both the supply figure
   and the report are no older than `max_age` seconds, and `bps >= min_bps`.
-- `sign_coverage(asset, min_bps, max_age, min_tier)` evaluates
-  `is_covered(asset, min_bps, max_age, min_tier)` and returns a compact,
-  domain-separated SHA-256-authenticated binary attestation (`Bytes`) encoding
-  the asset, policy parameters, boolean result, ledger sequence, ledger
-  timestamp, and ledger contract address so a third party can verify the
-  payload off-chain without an RPC call via `plimsoll_types::attestation`.
-
-### Coverage attestation proof format (v1)
-
-All multi-byte integers are big-endian.
-
-| Offset | Size | Field | Encoding |
-| --- | --- | --- | --- |
-| `0` | 4 | `magic` | ASCII `b"PLMS"` |
-| `4` | 1 | `version` | `0x01` |
-| `5` | 1 | `covered` | `0x01` if covered, `0x00` otherwise |
-| `6` | 4 | `min_bps` | `u32` big-endian |
-| `10` | 8 | `max_age` | `u64` big-endian |
-| `18` | 4 | `min_tier` | `u32` big-endian (`1` = Transcribed, `2` = IssuerSigned, `3` = AuditorSigned) |
-| `22` | 4 | `ledger_sequence` | `u32` big-endian |
-| `26` | 8 | `ledger_timestamp` | `u64` big-endian |
-| `34` | 2 | `asset_xdr_len` | `u16` big-endian (`N`) |
-| `36` | `N` | `asset_xdr` | `asset.to_xdr()` |
-| `36 + N` | 2 | `ledger_xdr_len` | `u16` big-endian (`M`) |
-| `38 + N` | `M` | `ledger_xdr` | `ledger_contract.to_xdr()` |
-| `38 + N + M` | 32 | `digest` | `sha256(b"plimsoll-coverage-attestation-v1" \|\| body)` |
-
-`body` is the exact byte slice `0..(38 + N + M)`. Verification checks the
-magic, version, `covered` byte (`0` or `1`), `min_tier` (`1..=3`), XDR-decodes
-both addresses, and confirms `digest` matches the domain-separated SHA-256 hash.
-
   It raises `Paused` rather than answering while the ledger is paused.
   The comparison is **inclusive**: a coverage ratio exactly equal to `min_bps`
   returns `true`. This matters at exact round numbers such as `min_bps = 10_000`
@@ -782,23 +512,6 @@ both addresses, and confirms `digest` matches the domain-separated SHA-256 hash.
   a ratio they gave cannot be reconstructed here, and the events are the source
   for that.
 
-- `doc_uri` must be 1 to 256 bytes: empty or longer is `InvalidUri`. It must
-  also be at least `min_doc_uri_len` bytes, which is `10` by default and
-  admin-settable with `set_min_doc_uri_len`; a shorter one is `UriTooShort`.
-  `0` disables the floor, and an empty URI is still `InvalidUri`. Values above
-  `MAX_URI_LEN = 256` are refused when set, since they would reject every URI
-  the contract accepts. The setting lives in instance storage under
-  `MinDocUriLen`, and its default lives in code, so a ledger upgraded from
-  v0.1 keeps the documented default until an admin changes it.
-- `get_coverage_snapshot(sac, as_of_ledger)` returns the `Coverage` that
-  `coverage(sac, Tier::Transcribed)` would have reported at that ledger: the
-  posted supply snapshot and the freshest counting report whose current stored
-  version was posted at or before `as_of_ledger`. It returns `None` when no
-  supply snapshot or no report had been posted by then, and raises
-  `FutureLedger` for a ledger that has not closed. It writes nothing and
-  extends no TTL, so it can be simulated freely; like `is_covered_at` it uses
-  the posted snapshot rather than a native supply token, and it follows a
-  registered alias at most one hop.
 - `alias_asset(old, new)` creates or replaces the alias mapping `old → new`.
   Both `old` and `new` must be listed assets; `old == new` is rejected with
   `SelfAlias`. Only one alias hop is ever followed: `is_covered(old, ...)` and
@@ -814,15 +527,9 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `AssetNotListed = 3`, `NotSupplyPoster = 4`, `NotReporter = 5`,
 `InvalidAmount = 6`, `FutureLedger = 7`, `StaleLedger = 8`,
 `FutureTimestamp = 9`, `StaleReport = 10`, `InvalidUri = 11`,
-`ImplausibleAmount = 12`, `TooManyReporters = 13`,
-`UpgradeNotProposed = 14`, `UpgradeDelayNotElapsed = 15`,
-`SelfAlias = 16`, `InsufficientStake = 17`.
-
 `ImplausibleAmount = 12`, `TooManyReporters = 13`, `UpgradeNotProposed = 14`,
 `UpgradeDelayNotElapsed = 15`, `SelfAlias = 16`, `Paused = 17`,
-`LedgerTooOld = 18`, `NoReportToRetract = 19`,
-`TooManyReportersPerAsset = 20`.
-`LedgerTooOld = 18`, `NoReportToRetract = 19`, `UriTooShort = 20`.
+`LedgerTooOld = 18`, `NoReportToRetract = 19`, `CoverageAboveCeiling = 20`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Emergency pause
@@ -892,12 +599,6 @@ live testnet ledger holds such entries, and the deployed vaults store the
 ledger's address in their config with no way to change it, so the ledger is
 upgraded in place rather than redeployed.
 
-Upgrade `reporter-registry` before `coverage-ledger`. The ledger asks the
-registry for `max_reporters` when a reporter posts for an asset for the first
-time, so a ledger running ahead of its registry would fail those calls with a
-host error for the missing function. The registry first is safe: it keeps
-`role_of`, and until an admin sets a cap it answers the default.
-
 The deployed v0.1 code predates time locks and still exposes the old immediate
 `upgrade(wasm_hash)`. Use it once to install this version:
 
@@ -945,26 +646,6 @@ rollback should be followed by each reporter posting again.
 ## covered-vault (reference consumer)
 
 A deposit vault for one asset that refuses deposits while the asset is not
-covered. Withdrawals are not coverage-gated, but withdrawals above the
-configured threshold also require an approver.
-
-**Storage**
-
-| Key | Storage | Value |
-| --- | --- | --- |
-| `Admin` | instance | `Address` |
-| `Config` | instance | `VaultConfig` |
-| `Balance(Address)` | persistent | `i128` |
-
-**Functions**
-
-| Function | Auth | Returns | Errors | Event |
-| --- | --- | --- | --- | --- |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount` |
-| `withdraw(to: Address, amount: i128)` | to and approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance` | `withdrawn {to} amount` |
-
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
 covered. The deployer supplies the vault admin, who can configure a withdrawal delay.
 Withdrawals are never gated on coverage, but when the delay is non-zero they
 must be requested before they can be executed.
@@ -983,7 +664,6 @@ must be requested before they can be executed.
 | --- | --- | --- | --- | --- |
 | `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, admin: Address)` | — | — | — | — |
 | `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount`, `coverage_dropped {asset}` |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, admin: Address)` | — | — | — | — |
 | `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount` |
 | `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `InsufficientBalance` | `withdrawn {to} amount` |
 | `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
@@ -994,10 +674,8 @@ must be requested before they can be executed.
 | `withdrawal_delay_seconds()` | — | `u64` | — | — |
 | `balance(of: Address)` | — | `i128` | — | — |
 | `config()` | — | `VaultConfig` | — | — |
-| `version()` | — | `u32` | — | — |
 | `admin()` | — | `Address` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
-| `simulate_coverage(proposed_reserve: i128)` | — | `u128` | — | — |
 | `admin()` | — | `Address` | — | — |
 | `pending_admin()` | — | `Option<Address>` | — | — |
 | `propose_admin(new_admin: Address)` | admin | `()` | — | `vault_admin_proposed {new_admin}` |
@@ -1023,28 +701,13 @@ uses the two calls. The deployer supplies the vault admin as the `admin` constru
 `InvalidDelay` if adding the delay to the current timestamp overflows `u64`;
 changing the delay affects newly queued withdrawals and does not change an
 existing request's `available_at`.
-| `admin()` | — | `Address` | — | — |
-| `can_deposit()` | — | `bool` | — | — |
-| `update_thresholds(min_bps: u32, max_age: u64, min_tier: Tier)` | admin | `()` | — | `thresholds_updated old_min_bps, old_max_age, old_min_tier, new_min_bps, new_max_age, new_min_tier` |
 
-`can_deposit()` returns true exactly when a positive deposit would pass the
-coverage gate (`is_covered` returns `Covered`). A front end can call it to
-show whether the vault is open without simulating a deposit and reading a
-`NotCovered` failure.
-
-`update_thresholds` replaces the stored `min_bps`, `max_age`, and `min_tier` in
-one atomic call. The admin's auth is required. Existing deposits are unaffected;
-only future deposit attempts see the new thresholds.
-
-`simulate_coverage(proposed_reserve)` is a pure view function (no vault state
-writes) that reads the current on-chain supply and qualifying reserves from the
-configured `coverage-ledger` and returns the resulting `coverage_bps` (as
-`u128`) if `proposed_reserve` were added to the current reserves.
-`withdraw` always requires `to` authorization. When `amount` is strictly
-greater than `large_withdrawal_threshold`, it also requires authorization from
-the configured `approver`; an amount equal to the threshold needs only `to`.
-The threshold must be non-negative. Withdrawals remain available regardless
-of coverage status.
+`can_deposit()` makes the same `is_covered(asset, min_bps, max_age,
+min_tier)` call `deposit` makes, with the stored config, and returns its
+answer. It is true exactly when a positive deposit would pass the coverage
+gate, so a front end can show whether the vault is open without simulating a
+deposit and reading a `NotCovered` failure. It says nothing about the
+depositor's balance or authorisation.
 
 `deposit` publishes `deposited` once the balance is written, then asks
 `is_covered` again with the same config and publishes `coverage_dropped
@@ -1064,8 +727,6 @@ therefore cannot learn about a coverage drop from a refused deposit, only from
 the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
-`InsufficientBalance = 3`, `InvalidThreshold = 4`. Causes and remedies, and the
-asset-contract errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 `InsufficientBalance = 3`, `NoPendingAdmin = 4`. Causes and remedies, and the asset-contract errors a
 vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 `InsufficientBalance = 3`, `InvalidDelay = 4`, `NoPendingWithdrawal = 5`,
@@ -1084,9 +745,6 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 | Front end checks a reporter may post before asking them to sign | `coverage-ledger.can_post_report` |
 | Reporter sets a human-readable name shown by the dashboard | `reporter-registry.set_reporter_name`, `get_reporter_name` |
 | Maintainer onboards an auditor / transcriber / poster | `reporter-registry.set_reporter` |
-| Supply poster self-registers | `reporter-registry.register_reporter` (minimum XLM balance required) |
-| Maintainer onboards several reporters at once | `reporter-registry.batch_register` |
-| Maintainer caps how many reporters an asset may hold | `reporter-registry.set_max_reporters` |
 | Maintainer removes a bad actor | `reporter-registry.revoke` (their reports stop counting at once) |
 | Dashboard shows ratio and freshness | `coverage-ledger.coverage`, `get_supply`, `get_reports` |
 | Lending pool refuses an under-backed asset | `coverage-ledger.is_covered` (see `covered-vault`) |
