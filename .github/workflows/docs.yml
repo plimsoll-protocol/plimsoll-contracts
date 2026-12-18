@@ -1,0 +1,55 @@
+name: Docs
+
+# Publishes the Rust API docs to GitHub Pages on every merge to main.
+# Needs Settings > Pages > Source set to "GitHub Actions" once.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let a running deployment finish, and skip straight to the newest after it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build docs
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+      # The default members: tests/e2e needs built wasm and has no API.
+      - name: Build docs
+        run: cargo doc --no-deps --locked
+      # rustdoc writes no page at the root of a workspace's docs.
+      - name: Add the landing page
+        run: |
+          echo '<!doctype html><meta charset="utf-8"><title>Plimsoll contracts</title><meta http-equiv="refresh" content="0; url=plimsoll_types/index.html"><a href="plimsoll_types/index.html">Plimsoll contracts API docs</a>' > target/doc/index.html
+          rm -f target/doc/.lock
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/doc
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    # A manual run from another branch only checks that the docs build.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

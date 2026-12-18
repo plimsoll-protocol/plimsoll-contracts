@@ -398,6 +398,9 @@ pub trait CoverageLedgerInterface {
 }
 
 #[cfg(test)]
+mod arithmetic_test;
+
+#[cfg(test)]
 mod test {
     extern crate std;
 
