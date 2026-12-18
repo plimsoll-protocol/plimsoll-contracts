@@ -41,6 +41,9 @@ edge cases.
 **Live app:** https://plimsoll-app-gths-amber.vercel.app/ (mirror: https://plimsoll-protocol.github.io/plimsoll-app/)  
 **Docs:** https://plimsoll-protocol.gitbook.io/plimsoll-protocol-docs/
 
+**Rust API docs:** https://plimsoll-protocol.github.io/plimsoll-contracts/, published from
+`main` by [docs.yml](.github/workflows/docs.yml).
+
 ## Maintainers
 
 | Maintainer | GitHub | Contact |
