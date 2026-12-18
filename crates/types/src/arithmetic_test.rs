@@ -71,6 +71,19 @@ proptest! {
     }
 
     #[test]
+    fn fraction_steps_exactly_at_each_basis_point(
+        bps in 3u32..10_000,
+        s in (i128::MAX / 2)..=i128::MAX,
+    ) {
+        // The smallest remainder worth `bps`. Random remainders never land on
+        // it, and it is where the binary search's comparison matters.
+        let r = mul_div_ceil_bps(i128::from(bps), s).unwrap();
+        prop_assert!((r - 1).checked_mul(BPS_DENOMINATOR).is_none());
+        prop_assert_eq!(fractional_bps(r, s), bps);
+        prop_assert_eq!(fractional_bps(r - 1, s), bps - 1);
+    }
+
+    #[test]
     fn bps_is_exact_for_realistic_amounts(
         reserves in 1i128..=1_000_000_000_000_000_000_000,
         supply in 1i128..=1_000_000_000_000_000_000_000,
