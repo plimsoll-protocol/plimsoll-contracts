@@ -28,7 +28,7 @@ const MAX_NAME_LEN: u32 = 64;
 const MAX_REPORTERS_PAGE_LIMIT: u32 = 100;
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Reporter Registry");
@@ -70,6 +70,8 @@ enum DataKey {
     ReporterDisplayName(Address),
 
     Metadata(Address),
+    /// SHA-256 of the metadata document a reporter pins on IPFS.
+    MetadataHash(Address),
     Stake(Address),
     PendingUpgrade,
     /// Explicit access tier assigned to an address via `assign_role`.
@@ -207,6 +209,14 @@ pub struct ReporterMetadataUpdated {
     pub name: Option<Symbol>,
     pub website_uri: Option<String>,
     pub contact_hash: Option<Bytes>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterMetadataHashSet {
+    #[topic]
+    pub reporter: Address,
+    pub metadata_hash: Option<BytesN<32>>,
 }
 
 #[contractevent]
@@ -440,6 +450,9 @@ fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::Metadata(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MetadataHash(reporter.clone()));
     let stake_key = DataKey::Stake(reporter.clone());
     if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
         env.storage().persistent().remove(&stake_key);
@@ -1069,6 +1082,9 @@ impl ReporterRegistry {
             .remove(&DataKey::Metadata(reporter.clone()));
         env.storage()
             .persistent()
+            .remove(&DataKey::MetadataHash(reporter.clone()));
+        env.storage()
+            .persistent()
             .remove(&DataKey::PendingReporter(reporter.clone()));
         bump_instance(&env);
         ReporterRevoked { reporter }.publish(&env);
@@ -1323,6 +1339,64 @@ impl ReporterRegistry {
                 .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         }
         index.unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Commit to the SHA-256 of a metadata document the reporter pins on IPFS,
+    /// or clear the commitment with `None`. The reporter authorises the
+    /// change; an admin cannot do it on their behalf.
+    ///
+    /// For a document stored as a single raw block (CIDv1, `raw` codec,
+    /// sha2-256) this is also the digest inside its CID, so the CID can be
+    /// derived from the hash alone.
+    pub fn set_reporter_metadata_hash(
+        env: Env,
+        reporter: Address,
+        metadata_hash: Option<BytesN<32>>,
+    ) {
+        reporter.require_auth();
+        require_registered(&env, &reporter);
+        let key = DataKey::MetadataHash(reporter.clone());
+        match metadata_hash.as_ref() {
+            Some(hash) => {
+                env.storage().persistent().set(&key, hash);
+                env.storage().persistent().extend_ttl(
+                    &key,
+                    PERSISTENT_THRESHOLD,
+                    PERSISTENT_EXTEND_TO,
+                );
+            }
+            None => env.storage().persistent().remove(&key),
+        }
+        bump_instance(&env);
+        ReporterMetadataHashSet {
+            reporter,
+            metadata_hash,
+        }
+        .publish(&env);
+    }
+
+    /// The metadata hash a reporter committed to, or `None`.
+    pub fn get_reporter_metadata_hash(env: Env, reporter: Address) -> Option<BytesN<32>> {
+        let key = DataKey::MetadataHash(reporter);
+        let hash = env.storage().persistent().get::<_, BytesN<32>>(&key);
+        if hash.is_some() {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        }
+        hash
+    }
+
+    /// Whether `metadata`, the document's exact bytes as fetched from IPFS,
+    /// hashes to what `reporter` committed to. `false` when there is no
+    /// commitment. A contract cannot fetch from IPFS, so the caller supplies
+    /// the bytes; a match proves integrity, not that the claims are true or
+    /// that the document is still pinned.
+    pub fn verify_reporter_metadata(env: Env, reporter: Address, metadata: Bytes) -> bool {
+        match Self::get_reporter_metadata_hash(env.clone(), reporter) {
+            Some(expected) => env.crypto().sha256(&metadata).to_bytes() == expected,
+            None => false,
+        }
     }
 
     /// Set a registered reporter's on-chain display name. Only the reporter

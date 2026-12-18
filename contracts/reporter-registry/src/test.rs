@@ -1408,7 +1408,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
 fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
 fn set_reporter_name_stores_the_name_under_the_reporters_authority() {
     let (env, _admin, client) = setup();
     let who = registered(&env, &client);
@@ -1564,4 +1564,70 @@ fn reporter_count_ignores_an_index_entry_with_no_registration() {
     });
 
     assert_eq!(client.reporter_count(), 0);
+}
+
+// ---- metadata hash verification ------------------------------------------
+
+/// SHA-256 of the ASCII bytes `abc`, from FIPS 180-2.
+const ABC_SHA256: [u8; 32] = [
+    0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+    0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+];
+
+#[test]
+fn metadata_hash_verifies_only_the_committed_bytes() {
+    let (env, _, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    let document = Bytes::from_slice(&env, b"abc");
+    let hash = BytesN::from_array(&env, &ABC_SHA256);
+
+    assert_eq!(client.get_reporter_metadata_hash(&who), None);
+    assert!(!client.verify_reporter_metadata(&who, &document));
+
+    client.set_reporter_metadata_hash(&who, &Some(hash.clone()));
+    assert_eq!(env.auths()[0].0, who);
+    assert_eq!(client.get_reporter_metadata_hash(&who), Some(hash));
+    assert!(client.verify_reporter_metadata(&who, &document));
+    assert!(!client.verify_reporter_metadata(&who, &Bytes::from_slice(&env, b"abd")));
+    assert!(!client.verify_reporter_metadata(&who, &Bytes::new(&env)));
+    assert!(!client.verify_reporter_metadata(&Address::generate(&env), &document));
+
+    client.set_reporter_metadata_hash(&who, &None);
+    assert_eq!(client.get_reporter_metadata_hash(&who), None);
+    assert!(!client.verify_reporter_metadata(&who, &document));
+}
+
+#[test]
+fn setting_a_metadata_hash_emits_an_event() {
+    let (env, _, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    let hash = BytesN::from_array(&env, &ABC_SHA256);
+    client.set_reporter_metadata_hash(&who, &Some(hash.clone()));
+    let expected = ReporterMetadataHashSet {
+        reporter: who,
+        metadata_hash: Some(hash),
+    };
+    assert_eq!(
+        env.events().all().filter_by_contract(&client.address),
+        [soroban_sdk::Event::to_xdr(&expected, &env, &client.address)]
+    );
+}
+
+#[test]
+fn metadata_hash_on_unregistered_reporter_fails() {
+    let (env, _, client) = setup();
+    let res = client.try_set_reporter_metadata_hash(&Address::generate(&env), &None);
+    assert_eq!(res, Err(Ok(RegistryError::ReporterNotFound.into())));
+}
+
+#[test]
+fn revoke_clears_the_metadata_hash() {
+    let (env, _, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.set_reporter_metadata_hash(&who, &Some(BytesN::from_array(&env, &ABC_SHA256)));
+    client.revoke(&who);
+    assert_eq!(client.get_reporter_metadata_hash(&who), None);
 }

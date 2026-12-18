@@ -220,6 +220,11 @@ pub struct SupplySnapshot {
     pub poster: Address,
 }
 
+/// Version of the reporting protocol, stamped on every stored reserve report.
+/// Raise it when the rules a report is accepted under, or the meaning of its
+/// fields, change. `0` is reserved for reports stored before the field existed.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReserveReport {
@@ -230,6 +235,9 @@ pub struct ReserveReport {
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
     pub doc_uri: String,
+    /// [`PROTOCOL_VERSION`] when the report was stored. `0` marks a report
+    /// stored before the field existed.
+    pub protocol_version: u32,
 }
 
 #[contracttype]

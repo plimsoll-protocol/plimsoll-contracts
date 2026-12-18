@@ -1696,6 +1696,7 @@ fn legacy_report(
         reporter: reporter.clone(),
         doc_hash: hash(&f.env, 8),
         doc_uri: uri(&f.env),
+        protocol_version: PROTOCOL_VERSION,
     }
 }
 
@@ -3314,7 +3315,7 @@ fn a_former_delegates_slot_is_reclaimed_when_the_tier_is_full() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.ledger.version(), VERSION);
-    assert_eq!(f.ledger.version(), 1);
+    assert_eq!(f.ledger.version(), 2);
 }
 
 #[test]
@@ -3397,7 +3398,7 @@ fn a_former_delegates_slot_is_reclaimed_when_the_tier_is_full() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.ledger.version(), VERSION);
-    assert_eq!(f.ledger.version(), 1);
+    assert_eq!(f.ledger.version(), 2);
 }
 
 #[test]
@@ -5229,4 +5230,180 @@ fn setting_the_minimum_requires_admin_auth() {
     f.env.mock_auths(&[]);
     assert!(f.ledger.try_set_min_doc_uri_len(&5).is_err());
     assert_eq!(f.ledger.min_doc_uri_len(), 10);
+}
+
+// ---- protocol version on stored reports ----------------------------------
+
+#[test]
+fn a_posted_report_carries_the_protocol_version() {
+    let f = listed();
+    post(&f, &f.auditor, 100 * UNIT, T0 - 10);
+    let report = f.ledger.get_report(&f.sac, &Tier::AuditorSigned).unwrap();
+    assert_eq!(report.protocol_version, PROTOCOL_VERSION);
+}
+
+/// Store `report` in the encoding used before `protocol_version` existed.
+fn write_unversioned(f: &Fixture, key: &DataKey, report: &ReserveReport) {
+    f.env.as_contract(&f.ledger.address, || {
+        let encoded: Val = report.into_val(&f.env);
+        let mut fields = Map::<Symbol, Val>::try_from_val(&f.env, &encoded).unwrap();
+        fields.remove(Symbol::new(&f.env, "protocol_version"));
+        f.env.storage().persistent().set(key, &fields);
+    });
+}
+
+#[test]
+fn an_unversioned_report_reads_as_version_zero() {
+    let f = listed();
+    supply(&f, 100 * UNIT);
+    let mut old = legacy_report(&f, &f.auditor, Tier::AuditorSigned, 100 * UNIT, T0 - 50);
+    old.protocol_version = 0;
+    let key = DataKey::Report(f.sac.clone(), Tier::AuditorSigned);
+    write_unversioned(&f, &key, &old);
+
+    assert_eq!(
+        f.ledger.get_report(&f.sac, &Tier::AuditorSigned),
+        Some(old.clone())
+    );
+    assert!(f
+        .ledger
+        .is_covered(&f.sac, &10_000, &3_600, &Tier::AuditorSigned));
+
+    // The next post at the tier migrates the old entry, and stamps its own.
+    let second = Address::generate(&f.env);
+    f.registry
+        .set_reporter(&second, &Role::Auditor, &String::from_str(&f.env, "Second"));
+    post(&f, &second, 100 * UNIT, T0 - 10);
+    let reports = f.ledger.get_reports(&f.sac);
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports.get(0), Some(old));
+    assert_eq!(reports.get(1).unwrap().protocol_version, PROTOCOL_VERSION);
+
+    // A reporter can replace their own unversioned entry.
+    post(&f, &f.auditor, 100 * UNIT, T0 - 5);
+    let replaced = f.ledger.get_reports(&f.sac).get(0).unwrap();
+    assert_eq!(replaced.protocol_version, PROTOCOL_VERSION);
+}
+
+// ---- reporter contribution -----------------------------------------------
+
+#[test]
+fn contribution_is_each_reporters_share_of_counting_reserves() {
+    let f = listed();
+    post(&f, &f.auditor, 75 * UNIT, T0 - 10);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.auditor),
+        Some(10_000)
+    );
+    post(&f, &f.transcriber, 25 * UNIT, T0 - 20);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.auditor),
+        Some(7_500)
+    );
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.transcriber),
+        Some(2_500)
+    );
+}
+
+#[test]
+fn contribution_rounds_down() {
+    let f = listed();
+    post(&f, &f.auditor, 1, T0 - 10);
+    post(&f, &f.transcriber, 2, T0 - 10);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.auditor),
+        Some(3_333)
+    );
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.transcriber),
+        Some(6_666)
+    );
+}
+
+#[test]
+fn contribution_is_none_when_no_share_is_defined() {
+    let f = listed();
+    let stranger = Address::generate(&f.env);
+    let share = |who: &Address| f.ledger.reporter_contribution_bps(&f.sac, who);
+    assert_eq!(share(&f.auditor), None);
+    // A zero figure is a real statement, but a share of zero is not.
+    post(&f, &f.auditor, 0, T0 - 10);
+    assert_eq!(share(&f.auditor), None);
+    post(&f, &f.transcriber, i128::MAX, T0 - 10);
+    assert_eq!(share(&f.auditor), Some(0));
+    assert_eq!(share(&f.transcriber), Some(10_000));
+    assert_eq!(share(&stranger), None);
+    // The total no longer fits in `i128`.
+    post(&f, &f.auditor, 1, T0 - 5);
+    assert_eq!(share(&f.transcriber), None);
+}
+
+#[test]
+fn contribution_ignores_revoked_reporters() {
+    let f = listed();
+    post(&f, &f.auditor, 50 * UNIT, T0 - 10);
+    post(&f, &f.transcriber, 50 * UNIT, T0 - 10);
+    f.registry.revoke(&f.transcriber);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.auditor),
+        Some(10_000)
+    );
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.transcriber),
+        None
+    );
+}
+
+#[test]
+fn contribution_counts_an_issuer_who_is_also_an_auditor_once() {
+    let f = listed();
+    // The issuer always posts at `IssuerSigned`, so write the second, older
+    // entry directly, as a legacy report at the auditor tier.
+    f.registry
+        .set_reporter(&f.issuer, &Role::Auditor, &String::from_str(&f.env, "Issuer"));
+    let older = legacy_report(&f, &f.issuer, Tier::AuditorSigned, 900 * UNIT, T0 - 50);
+    write_legacy(&f, &older);
+    post(&f, &f.issuer, 50 * UNIT, T0 - 10);
+    post(&f, &f.transcriber, 50 * UNIT, T0 - 10);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&f.sac, &f.issuer),
+        Some(5_000)
+    );
+}
+
+#[test]
+fn contribution_follows_an_alias() {
+    let f = listed();
+    post(&f, &f.auditor, 50 * UNIT, T0 - 10);
+    let old = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    f.ledger.list_asset(&old);
+    f.ledger.alias_asset(&old, &f.sac);
+    assert_eq!(
+        f.ledger.reporter_contribution_bps(&old, &f.auditor),
+        Some(10_000)
+    );
+}
+
+#[test]
+fn contribution_ignores_disputed_figures() {
+    let f = listed();
+    let watcher = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &String::from_str(&f.env, "watcher"),
+    );
+    post(&f, &f.auditor, 50 * UNIT, T0 - 10);
+    post(&f, &f.transcriber, 50 * UNIT, T0 - 20);
+    f.ledger.dispute_report(&watcher, &f.sac, &(T0 - 20));
+    let share = |who: &Address| f.ledger.reporter_contribution_bps(&f.sac, who);
+    assert_eq!(share(&f.auditor), Some(10_000));
+    assert_eq!(share(&f.transcriber), None);
+
+    f.ledger.resolve_dispute(&f.sac, &(T0 - 20));
+    assert_eq!(share(&f.transcriber), Some(5_000));
 }

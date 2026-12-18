@@ -324,6 +324,19 @@ must treat "no key" and "void" as the same thing. The preimage of
 `contact_hash` is never published on-chain. `revoke` removes the metadata
 entry without a separate event; treat `reporter_revoked` as clearing it.
 
+### `reporter_metadata_hash_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_metadata_hash_set` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `metadata_hash` | `Option<BytesN<32>>` |
+
+Raised by `set_reporter_metadata_hash`. `metadata_hash` is the SHA-256 of the
+document the reporter pins on IPFS; void means the commitment was cleared.
+`revoke` removes the commitment without a separate event; treat
+`reporter_revoked` as clearing it.
+
 ### `reporter_revoked`
 
 | | Name | Type |
@@ -550,6 +563,7 @@ pasted:
 | `stake_requirement_set` | `AAAADwAAABVzdGFrZV9yZXF1aXJlbWVudF9zZXQ=` |
 
 | `reporter_metadata_updated` | `AAAADwAAABlyZXBvcnRlcl9tZXRhZGF0YV91cGRhdGVk` |
+| `reporter_metadata_hash_set` | `AAAADwAAABpyZXBvcnRlcl9tZXRhZGF0YV9oYXNoX3NldAAA` |
 | `reporter_revoked` | `AAAADwAAABByZXBvcnRlcl9yZXZva2Vk` |
 | `max_reporters_set` | `AAAADwAAABFtYXhfcmVwb3J0ZXJzX3NldA==` |
 | `admin_transferred` | `AAAADwAAABFhZG1pbl90cmFuc2ZlcnJlZAAAAA==` |

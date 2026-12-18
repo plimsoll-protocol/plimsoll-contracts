@@ -52,12 +52,19 @@ it exists to show the integration in about 100 lines.
 | `AssetRecord` | struct | `sac: Address`, `code: String`, `issuer: Address`, `listed_at: u64` |
 | `AssetRecord` | struct | `sac: Address`, `code: String`, `issuer: Address`, `listed_at: u64`, `display_name: Option<Symbol>` |
 | `SupplySnapshot` | struct | `amount: i128`, `ledger: u32`, `timestamp: u64`, `breakdown_hash: BytesN<32>`, `poster: Address` |
-| `ReserveReport` | struct | `amount: i128`, `as_of: u64`, `posted_at: u64`, `tier: Tier`, `reporter: Address`, `doc_hash: BytesN<32>`, `doc_uri: String` |
+| `ReserveReport` | struct | `amount: i128`, `as_of: u64`, `posted_at: u64`, `tier: Tier`, `reporter: Address`, `doc_hash: BytesN<32>`, `doc_uri: String`, `protocol_version: u32` |
 | `Coverage` | struct | `bps: u32`, `supply: i128`, `reserves: i128`, `tier: Tier`, `supply_ledger: u32`, `supply_timestamp: u64`, `report_as_of: u64` |
 | `PendingUpgrade` | struct | `wasm_hash: BytesN<32>`, `executable_at_ledger: u32` |
 | `CoveredInfo` | struct | `bps: u32` |
 | `StaleInfo` | struct | `last_bps: u32`, `age_ledgers: u32` |
 | `CoverageStatus` | enum | `Covered(CoveredInfo)`, `Stale(StaleInfo)`, `Uncovered`, `Paused` |
+
+`ReserveReport.protocol_version` is `PROTOCOL_VERSION` (currently `1`) at the
+moment the report was stored. It is raised when the rules a report is accepted
+under, or the meaning of its fields, change, so it is independent of a
+contract's `version()`. `0` means the report was stored before the field
+existed. The contract sets it; a reporter cannot choose it. It is not in
+`reserve_posted`, whose layout is unchanged.
 
 Amounts are in the asset's smallest unit (Stellar classic assets: 7 decimals,
 so `1_0000000` is one unit). No floats anywhere. Coverage is basis points:
@@ -144,6 +151,7 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | `Reporter(Address)` (persistent) | `set_reporter` / `confirm_registration` (write), `get_reporter` / `role_of` (read) |
 | `PendingReporter(Address)` (persistent) | `register_reporter` (write), `get_pending_reporter` (read), `confirm_registration` / `cleanup_expired_registration` / `revoke` (remove) |
 | `Metadata(Address)` (persistent) | `update_reporter_metadata` (write), `get_reporter_metadata` (read) |
+| `MetadataHash(Address)` (persistent) | `set_reporter_metadata_hash` (write), `get_reporter_metadata_hash` / `verify_reporter_metadata` (read) |
 | `DisplayName(Address)` (persistent) | `set_reporter_name` (write), `get_reporter_name` (read) |
 | `Stake(Address)` (persistent) | `top_up_stake`, `reduce_stake` (write), `stake_of` (read) |
 
@@ -240,6 +248,7 @@ Decides who may speak. Holds no money.
 
 | `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
+| `MetadataHash(Address)` | persistent, TTL extended on write and read | `BytesN<32>`: SHA-256 of the metadata document the reporter pins on IPFS |
 | `Dispute(BytesN<32>)` | persistent, TTL extended on write and read | `DisputeRecord` |
 | `DisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
@@ -270,6 +279,9 @@ Decides who may speak. Holds no money.
 | `stake_of(reporter: Address)` | — | `i128` | — | — |
 | `update_reporter_metadata(reporter: Address, name: Option<Symbol>, website_uri: Option<String>, contact_hash: Option<Bytes>)` | reporter | `()` | `ReporterNotFound`, `InvalidMetadata` (URI empty or > 256 bytes; contact hash > 64 bytes) | `reporter_metadata_updated {reporter} name, website_uri, contact_hash` |
 | `get_reporter_metadata(reporter: Address)` | — | `Option<ReporterMetadata>` | — | — |
+| `set_reporter_metadata_hash(reporter: Address, metadata_hash: Option<BytesN<32>>)` | reporter | `()` | `ReporterNotFound` | `reporter_metadata_hash_set {reporter} metadata_hash` |
+| `get_reporter_metadata_hash(reporter: Address)` | — | `Option<BytesN<32>>` | — | — |
+| `verify_reporter_metadata(reporter: Address, metadata: Bytes)` | — | `bool` | — | — |
 | `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
 | `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
@@ -399,6 +411,21 @@ removes both entries (and clears any tracked `Stake(Address)` entry, emitting
 `stake_changed` to `0` when the previous stake was positive). `update_reporter_metadata` replaces the whole metadata
 record: a `None` field clears that field, and the reporter must be registered.
 `set_reporter` does not touch metadata or stake.
+
+A reporter may pin a longer metadata document on IPFS and commit to it with
+`set_reporter_metadata_hash`; `None` clears the commitment, and `revoke`
+removes it. `verify_reporter_metadata` returns whether
+`sha256(metadata)` equals the commitment, and `false` when there is none.
+Contracts cannot fetch from IPFS, so the caller fetches the document and passes
+its exact bytes; a document too large for a transaction can be checked
+off-chain against `get_reporter_metadata_hash`. A match proves the bytes are
+what the reporter committed to, not that the claims are true or that the
+document is still pinned.
+
+The commitment is the digest of the document, not a CID. The two correspond
+only for a document stored as a single raw block (CIDv1, `raw` codec,
+sha2-256), where the CID's multihash digest is this hash. A CIDv0 (`Qm...`), or
+a document split into chunks, hashes a DAG node instead and will not match.
 
 A reporter's on-chain display name is optional and lives under its own
 `DisplayName(Address)` key, so entries stored before it existed are
@@ -562,6 +589,7 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `last_updated(asset: Address)` | — | `Option<u64>` (the ledger timestamp of the asset's most recent reserve post; `None` when unlisted or never reported) | — | — |
 | `get_all_latest_reports(cursor: Option<u32>, limit: u32)` | — | `Vec<ReserveReport>` (one figure per (asset, reporter) pair, up to `MAX_PAIRS_PER_CALL = 50`) | — | — |
 | `historical_coverage_bps(asset: Address, max_age: u32, as_of_ledger: u32)` | — | `Option<u128>` (coverage as the figures posted by `as_of_ledger` gave it; `None` outside the `max_age`-ledger window) | — | — |
+| `reporter_contribution_bps(sac: Address, reporter: Address)` | — | `Option<u32>` (the reporter's share of all counting reserves, in basis points) | — | — |
 | `reporter_last_post(reporter: Address, asset: Address)` | — | `Option<u64>` (the ledger timestamp of that reporter's most recent post for the asset) | — | — |
 | `asset_reporter_pairs(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, Address)>` (up to `MAX_PAIRS_PER_CALL = 50` (asset, reporter) pairs) | — | — |
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
@@ -637,6 +665,14 @@ Rules:
   `FutureTimestamp`, `StaleReport`, `ImplausibleAmount`) are not covered,
   so `Ok(())` means the reporter may post to the asset, not that any given
   figure will be accepted.
+- `reporter_contribution_bps` is `floor(own * 10_000 / total)`, where `total`
+  sums one figure per reporter: the freshest of their counting, undisputed
+  figures, ties to the stronger tier. Supply divides every reporter's coverage
+  alike, so it cancels out and is not read. It measures concentration among
+  reporters; `coverage` still judges the asset by one report, not by this sum.
+  There is no freshness bound. A registered alias is followed, at most one
+  hop. `None` when the reporter has no such figure, or when `total` is zero or
+  overflows `i128`. Rounding down means shares can sum to just under `10_000`.
 - `retract_reserve` resolves the reporter's tier exactly as `post_reserve`
   does, then removes only that reporter's stored report at that tier. If no
   such report exists, it fails with `NoReportToRetract`. Retraction frees the
@@ -934,6 +970,15 @@ No migration call is needed. The new code migrates lazily:
   applying the staleness and cap rules. A legacy key therefore exists only
   while its tier's index is empty, so nothing is ever counted twice.
 
+- **`protocol_version`.** Reports stored before the field existed, in either
+  layout, have no such key. Every read fills it in as `0`. A migrated entry is
+  rewritten with that explicit `0`; only a new post gets the current version.
+
+Views that return a `ReserveReport` now include `protocol_version`, so clients
+that decode the struct strictly need regenerated bindings. Code from before the
+field existed cannot decode a report that carries it: after a rollback, reads
+of an asset with such a report fail until the new code is restored.
+
 Contract ids, the coverage and query function signatures, and the existing
 event layouts are unchanged, so the indexer, the dashboard and the vaults need
 no change. The upgrade entry point changes from `upgrade(wasm_hash)` to
@@ -941,6 +986,132 @@ no change. The upgrade entry point changes from `upgrade(wasm_hash)` to
 proposing and executing the previous hash through the same time lock; entries
 that were already migrated would then be invisible to the old code, so a
 rollback should be followed by each reporter posting again.
+
+## Addendum: dispute resolution lifecycle
+
+This addendum is normative for how a reserve report is disputed, what a dispute
+does to coverage, and how it ends. There are **two independent mechanisms**.
+They share the function name `dispute_report` and the event name
+`report_disputed`, but not state: neither contract reads the other's disputes.
+
+| | coverage-ledger | reporter-registry |
+| --- | --- | --- |
+| Identifies a report by | `(sac, as_of)` | `report_id: BytesN<32>`, opaque to the contract |
+| Who may dispute | an address with `Role::Watcher` | any address that authorises the call |
+| Disputes needed | one | `dispute_quorum()` distinct addresses (default `1`) |
+| Effect on coverage | the report stops counting at once | none |
+| Ends by | admin `resolve_dispute` | quorum, or the holding period running out |
+
+Only the coverage-ledger mechanism changes what `coverage` and `is_covered`
+answer. The registry's is a record for readers to act on.
+
+### Ledger disputes: states
+
+```text
+              dispute_report (watcher)
+  Undisputed ---------------------------> Held
+      ^                                    |
+      |                                    | sequence > hold_until_ledger
+      |                                    v
+      +------------------------------- Delisted
+            resolve_dispute (admin), from Held or Delisted
+```
+
+| State | Stored `Dispute(sac, as_of)` | Report counts |
+| --- | --- | --- |
+| Undisputed | absent | yes, if its reporter is entitled to its tier |
+| Held | present, `sequence <= hold_until_ledger` | no |
+| Delisted | present, `sequence > hold_until_ledger` | no |
+
+Held and Delisted differ only in what a reader should conclude: the admin is
+still expected to act, or the window to do so has passed. The contract
+stores no state field and emits no event when the hold runs out; readers
+compare `hold_until_ledger` from `get_dispute_status` with the current ledger.
+**Expiry of the hold never restores a report.**
+
+### Ledger disputes: transitions
+
+**Open.** `dispute_report(watcher, sac, as_of)`
+
+1. `watcher` authorises the call.
+2. `sac` must be listed (`AssetNotListed`).
+3. `watcher` must hold `Role::Watcher` in the registry (`NotAWatcher`).
+4. `(sac, as_of)` must have no dispute (`AlreadyDisputed`).
+5. The ledger stores `DisputeRecord { disputer, hold_until_ledger }`, where
+   `hold_until_ledger = sequence + get_dispute_hold()`, saturating, and emits
+   `report_disputed {sac, as_of} disputer, hold_until_ledger`.
+
+**Resolve.** `resolve_dispute(sac, as_of)`
+
+1. The admin authorises the call.
+2. A dispute must exist (`DisputeNotFound`).
+3. The ledger deletes the record and emits `dispute_resolved {sac, as_of}`. The
+   report counts again from that ledger on, if its reporter is still entitled
+   to its tier.
+
+Resolving therefore always means "the dispute is dismissed". To uphold one, the
+admin leaves the record in place, and may also `revoke` the reporter.
+
+**Configure.** `set_dispute_hold(n)` is admin-only and sets the hold in ledgers
+(default `DAY_IN_LEDGERS`). It applies to disputes opened afterwards; an open
+dispute keeps its `hold_until_ledger`. With `n = 0` a dispute is Delisted from
+the next ledger.
+
+### Ledger disputes: rules
+
+- **Effect on coverage.** A disputed report is skipped wherever the ledger
+  picks the report that counts, so `coverage` and `is_covered` fall back to
+  the next freshest counting report, or answer as if there were none.
+  `get_reports` and `get_all_reports` still list it; readers that need to
+  exclude it check `get_dispute_status`.
+- **The key has no reporter or tier.** A dispute on `(sac, as_of)` covers every
+  report for that asset with that `as_of`, whoever posted it.
+- **The report need not exist.** `dispute_report` does not look for a report at
+  `as_of`, so a dispute can precede the report it stops.
+- **A new report is not disputed.** The reporter can post a corrected figure
+  with a later `as_of`, which counts immediately. The old dispute stays with
+  the old `as_of`.
+- **Retraction** removes the report and leaves the dispute record.
+- **The disputer is fixed.** Revoking the watcher does not withdraw a dispute,
+  and a watcher cannot withdraw their own; only the admin ends one.
+- **Pause** does not block either transition.
+
+### Registry disputes
+
+`dispute_report(watcher, report_id)` records `watcher` against `report_id`. The
+first dispute creates `DisputeRecord { report_id, watchers, opened_at, status:
+Held }`. The holding period is `DISPUTE_HOLDING_PERIOD_SECS = 86_400` seconds
+from `opened_at`, inclusive, and is not configurable.
+
+| From | Call | To |
+| --- | --- | --- |
+| no record | first dispute, quorum above `1` | `Held` |
+| no record | first dispute, quorum `1` | `Rejected` |
+| `Held` | distinct address, count below quorum | `Held` |
+| `Held` | distinct address, count reaches quorum | `Rejected` |
+| `Held` | address already recorded | refused, `DuplicateDispute` |
+| `Held` | after the holding period | refused, `HoldingPeriodElapsed` |
+| `Rejected` | any | refused, `DisputeAlreadyRejected` |
+
+Every accepted dispute emits `report_disputed {report_id} watcher,
+dispute_count`; the one that reaches quorum then emits `report_rejected
+{report_id} dispute_count`. `Rejected` is terminal. A record still `Held` when
+the period ends stays `Held` permanently: that `report_id` can be neither
+rejected nor disputed afresh. The quorum is read at each dispute, so
+`set_dispute_quorum` affects open records at their next dispute and never
+changes a status by itself.
+
+The contract does not check `Role::Watcher` here, nor that `report_id` names a
+real report. Readers should weigh `watchers` accordingly.
+
+### What disputes do not do
+
+- They do not move or slash stake, and do not change a reporter's role.
+- They do not change the reputation score. The ledger reports `+1` for an
+  accepted post and `-1` for a retraction, and nothing for a dispute.
+- They do not cover supply figures; see
+  [Out of scope](#out-of-scope-for-v01).
+
 
 ## covered-vault (reference consumer)
 
@@ -1083,12 +1254,14 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 | Volunteer copies a figure from a PDF report | `coverage-ledger.post_reserve` (transcriber) |
 | Front end checks a reporter may post before asking them to sign | `coverage-ledger.can_post_report` |
 | Reporter sets a human-readable name shown by the dashboard | `reporter-registry.set_reporter_name`, `get_reporter_name` |
+| Reporter commits to metadata pinned on IPFS; a reader checks a fetched copy | `reporter-registry.set_reporter_metadata_hash`, `verify_reporter_metadata` |
 | Maintainer onboards an auditor / transcriber / poster | `reporter-registry.set_reporter` |
 | Supply poster self-registers | `reporter-registry.register_reporter` (minimum XLM balance required) |
 | Maintainer onboards several reporters at once | `reporter-registry.batch_register` |
 | Maintainer caps how many reporters an asset may hold | `reporter-registry.set_max_reporters` |
 | Maintainer removes a bad actor | `reporter-registry.revoke` (their reports stop counting at once) |
 | Dashboard shows ratio and freshness | `coverage-ledger.coverage`, `get_supply`, `get_reports` |
+| Dashboard shows how concentrated an asset's reporting is | `coverage-ledger.reporter_contribution_bps` |
 | Lending pool refuses an under-backed asset | `coverage-ledger.is_covered` (see `covered-vault`) |
 | Front end shows whether the vault is taking deposits | `covered-vault.can_deposit` |
 | Keeper restates reserves after the vault reports a coverage drop | `covered-vault.deposit` (emits `coverage_dropped`) |
