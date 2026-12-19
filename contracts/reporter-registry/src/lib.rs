@@ -440,6 +440,9 @@ fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::Metadata(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&(soroban_sdk::symbol_short!("contact"), reporter.clone()));
     let stake_key = DataKey::Stake(reporter.clone());
     if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
         env.storage().persistent().remove(&stake_key);
@@ -571,6 +574,30 @@ fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
 
 #[contractimpl]
 impl ReporterRegistry {
+    /// Publish an indirect contact link. Empty input removes the pointer.
+    pub fn set_contact(env: Env, reporter: Address, uri: String) {
+        reporter.require_auth();
+        require_registered(&env, &reporter);
+        if uri.len() > MAX_WEBSITE_URI_LEN {
+            panic_with_error!(&env, RegistryError::InvalidMetadata);
+        }
+        bump_instance(&env);
+        let key = (soroban_sdk::symbol_short!("contact"), reporter);
+        let storage = env.storage().persistent();
+        if uri.is_empty() {
+            storage.remove(&key);
+        } else {
+            storage.set(&key, &uri);
+            storage.extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        }
+    }
+
+    /// The caller must treat the returned URI as untrusted.
+    pub fn contact(env: Env, reporter: Address) -> Option<String> {
+        let key = (soroban_sdk::symbol_short!("contact"), reporter);
+        env.storage().persistent().get(&key)
+    }
+
     /// Initialises the registry with `admin` as the sole administrator.
     ///
     /// # Arguments

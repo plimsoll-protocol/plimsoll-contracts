@@ -291,6 +291,26 @@ fn set_balance(env: &Env, who: &Address, amount: i128) {
 
 #[contractimpl]
 impl CoveredVault {
+    /// Informational only. The gate still evaluates its own policy.
+    pub fn health_score(env: Env) -> Option<u32> {
+        let cfg = config(&env);
+        let coverage = CoverageLedgerClient::new(&env, &cfg.ledger)
+            .coverage(&cfg.asset, &cfg.min_tier)?;
+        let oldest = coverage.report_as_of.min(coverage.supply_timestamp);
+        let now = env.ledger().timestamp();
+        if coverage.report_as_of > now || coverage.supply_timestamp > now
+            || now.saturating_sub(oldest) > cfg.max_age
+        {
+            return None;
+        }
+        let quality = match coverage.tier {
+            Tier::AuditorSigned => 100,
+            Tier::IssuerSigned => 80,
+            Tier::Transcribed => 60,
+        };
+        Some(coverage.bps.min(10_000) * quality / 100)
+    }
+
     /// Initialises the vault.
     ///
     /// # Arguments

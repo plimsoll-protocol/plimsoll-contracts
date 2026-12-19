@@ -1101,3 +1101,9 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 - On-chain dispute of supply figures. Watchers recompute off-chain; disputes
   are tracked as an open issue.
 - Zero-knowledge proof of individual holder inclusion.
+
+## Coverage insights
+
+- Covered vault `health_score() -> Option<u32>` is informational. Cap coverage at 10,000 bps and weight by source assurance (auditor 100%, issuer 80%, transcribed 60%), rounding down. Return None for missing or stale data. This never authorizes withdrawals.
+- Ledger `report_page(cursor: Option<u32>, limit: u32) -> (Vec<ReserveReport>, Option<u32>)` starts at pair offset zero by default and scans at most MAX_PAIRS_PER_CALL plus one lookahead. A missing report consumes its pair slot. None ends traversal, including a zero limit. Read against a stable ledger or restart after index changes.
+- Registry `set_contact(reporter: Address, uri: String)` requires the registered reporter's signature. A nonempty public contact pointer up to MAX_WEBSITE_URI_LEN bytes replaces the previous pointer. Longer values fail with InvalidMetadata. Empty clears it. `contact(reporter: Address) -> Option<String>` is public. Use an indirect contact page, never personal details. Treat links as untrusted.

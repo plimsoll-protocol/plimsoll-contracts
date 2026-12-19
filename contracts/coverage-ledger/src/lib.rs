@@ -1119,6 +1119,32 @@ fn latest_for(env: &Env, sac: &Address, reporter: &Address) -> Option<ReserveRep
 
 #[contractimpl]
 impl CoverageLedger {
+    /// Advance over scanned pairs even when their report has expired.
+    pub fn report_page(
+        env: Env,
+        cursor: Option<u32>,
+        limit: u32,
+    ) -> (Vec<ReserveReport>, Option<u32>) {
+        let start = cursor.unwrap_or(0);
+        let count = limit.min(MAX_PAIRS_PER_CALL);
+        let mut reports = Vec::new(&env);
+        if count == 0 {
+            return (reports, None);
+        }
+        let pairs = pair_page(&env, start, count + 1);
+        for (asset, reporter) in pairs.iter().take(count as usize) {
+            if let Some(report) = latest_for(&env, &asset, &reporter) {
+                reports.push_back(report);
+            }
+        }
+        let next = if pairs.len() > count {
+            start.checked_add(count)
+        } else {
+            None
+        };
+        (reports, next)
+    }
+
     /// Initialises the ledger with `admin` as administrator and `registry` as
     /// the reporter-registry used to validate reporter roles.
     ///
