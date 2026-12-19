@@ -24,7 +24,8 @@ is circulating is backed, according to whom, and how recently?*
 ## Contracts and dependency order
 
 ```
-plimsoll-types   (library crate: shared types, cross-contract client traits)
+plimsoll-types      (library crate: shared types, cross-contract client traits)
+plimsoll-validation (library crate: shared validation rules and ValidationError)
       │
       ├── reporter-registry   (no contract dependencies)
       │
@@ -38,6 +39,26 @@ plimsoll-types   (library crate: shared types, cross-contract client traits)
 Build and deploy order: `reporter-registry` → `coverage-ledger` →
 `covered-vault`. The vault is a reference consumer, not part of the protocol;
 it exists to show the integration in about 100 lines.
+
+## Shared validation and view modules
+
+Common input validation lives in the `plimsoll-validation` crate
+(`crates/validation`): `validate_name`, `validate_doc_uri`,
+`validate_non_negative_amount`, `validate_positive_amount`,
+`validate_timestamp`, and `validate_metadata` return a shared
+`ValidationError`. Each contract maps that error to its own append-only error
+enum through one local `check` helper, so the two contracts raise errors the
+same way without sharing error numbers.
+
+Read-only entry points for `coverage-ledger` and `reporter-registry` live in
+`contracts/coverage-ledger/src/views.rs` and
+`contracts/reporter-registry/src/views.rs`. The write paths stay in `lib.rs`.
+
+Coverage queries resolve the tier authorization lazily: the ledger asks the
+registry about the candidate report that would win the query, and only asks
+about another candidate when that one no longer counts. `post_reserve` keeps
+its own tier check, and a stale supply snapshot is rejected before any report
+tier is evaluated.
 
 ## Shared types (`crates/types`)
 
