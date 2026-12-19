@@ -6,6 +6,9 @@ update both in the same pull request.
 
 What every error code means and what a caller should do about it is in
 [ERRORS.md](ERRORS.md). Error numbers are never reused or renumbered.
+Reserve quality classification criteria are in
+[RESERVE_QUALITY.md](RESERVE_QUALITY.md), and asset listing requirements and
+due diligence are in [ASSET_LISTING.md](ASSET_LISTING.md).
 
 ## What the contracts do
 
@@ -258,6 +261,7 @@ Decides who may speak. Holds no money.
 | `has_minimum_stake(reporter: Address)` | — | `bool` | — | — |
 | `min_stake_stroops()` | — | `i128` | — | — |
 | `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
+| `batch_deregister(addresses: Vec<Address>)` | admin | `()` | — | one `reporter_revoked {reporter}` per revoked reporter |
 | `register_reporter(reporter: Address, role: Role, name: String, confirm_window_ledgers: u32)` | admin | `()` | `InvalidName` (len 0 or > 64), `InvalidConfirmWindow` (0) | `reporter_registration_proposed {reporter} role, name, expires_at_ledger` |
 | `confirm_registration(reporter: Address)` | reporter | `()` | `PendingRegistrationNotFound`, `RegistrationExpired` | `reporter_registration_confirmed {reporter} role, name` |
 | `cleanup_expired_registration(reporter: Address)` | — | `bool` | — | `reporter_registration_expired {reporter}` (when expired) |
@@ -270,6 +274,17 @@ Decides who may speak. Holds no money.
 | `stake_of(reporter: Address)` | — | `i128` | — | — |
 | `update_reporter_metadata(reporter: Address, name: Option<Symbol>, website_uri: Option<String>, contact_hash: Option<Bytes>)` | reporter | `()` | `ReporterNotFound`, `InvalidMetadata` (URI empty or > 256 bytes; contact hash > 64 bytes) | `reporter_metadata_updated {reporter} name, website_uri, contact_hash` |
 | `get_reporter_metadata(reporter: Address)` | — | `Option<ReporterMetadata>` | — | — |
+| `update_reporter_uri(reporter: Address, new_uri: String)` | reporter | `()` | `ReporterNotFound`, `InvalidMetadata` (URI empty or > 256 bytes) | `reporter_metadata_updated {reporter} name, website_uri, contact_hash` |
+| `update_reporter_tags(reporter: Address, tags: Vec<Symbol>)` | reporter | `()` | `ReporterNotFound`, `TooManyTags` (more than 5) | `reporter_tags_updated {reporter} tags` |
+| `get_reporter_tags(reporter: Address)` | — | `Vec<Symbol>` | — | — |
+| `get_reporters_by_category(tag: Symbol)` | — | `Vec<Address>` | — | — |
+| `assign_role(assignee: Address, tier: RegistryRole)` | admin | `()` | — | `role_assigned {assignee} tier` |
+| `revoke_role(assignee: Address)` | admin | `()` | — | `role_revoked {assignee}` |
+| `access_tier(address: Address)` | — | `Option<RegistryRole>` | — | — |
+| `set_ledger(ledger: Address)` | admin | `()` | — | `ledger_set {ledger}` |
+| `ledger()` | — | `Option<Address>` | — | — |
+| `record_report_outcome(ledger: Address, reporter: Address, accepted: bool)` | trusted ledger | `()` | `UntrustedLedger`, `ReporterNotFound` | `reputation_changed {reporter} old_score, new_score` |
+| `get_reporter_score(reporter: Address)` | — | `i32` | — | — |
 | `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
 | `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
@@ -545,10 +560,12 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `retract_reserve(reporter: Address, sac: Address)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportToRetract` | `reserve_retracted {sac, tier} reporter, as_of` |
 | `can_post_report(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
 | `get_asset(sac)` | — | `Option<AssetRecord>` | — | — |
+| `asset_count()` | — | `u32` | — | — |
 | `get_supply(sac)` | — | `Option<SupplySnapshot>` | — | — |
 | `get_report(sac, tier: Tier)` | — | `Option<ReserveReport>` (the freshest report at that tier that counts) | — | — |
 | `get_reports(sac)` | — | `Vec<ReserveReport>` (every stored report that counts: strongest tier first, then first-post order within a tier) | — | — |
 | `get_recent_reports(n: u32)` | — | `Vec<RecentReport>` (the min(n, 50) most recently posted reports across all assets, newest first) | — | — |
+| `get_coverage_history(sac: Address, limit: u32)` | — | `Vec<CoverageSnapshot>` (up to `limit` snapshots, clamped to `HISTORY_CAPACITY = 10`, newest first) | — | — |
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
 | `coverage_bps(sac: Address, max_age: u64)` | — | `Option<u128>` (basis-point coverage as u128; `None` when no live report or supply is within `max_age` seconds) | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
@@ -1026,6 +1043,24 @@ existing request's `available_at`.
 | `admin()` | — | `Address` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
 | `update_thresholds(min_bps: u32, max_age: u64, min_tier: Tier)` | admin | `()` | — | `thresholds_updated old_min_bps, old_max_age, old_min_tier, new_min_bps, new_max_age, new_min_tier` |
+| `get_balance()` | — | `i128` | — | — |
+| `propose_vault_admin(new_admin: Address)` | admin | `()` | — | `vault_admin_proposed {new_admin}` |
+| `accept_vault_admin()` | pending admin | `()` | `NoPendingAdmin` | `vault_admin_transferred {new_admin}` |
+| `pending_vault_admin()` | — | `Option<Address>` | — | — |
+| `add_withdrawal_request(requester: Address, amount: i128, unlock_ledger: u32)` | requester | `()` | — | — |
+| `get_withdrawal_queue(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, i128, u32)>` | — | — |
+
+`get_balance()` reads the vault's actual token balance directly from the
+asset's Stellar Asset Contract, without touching vault storage or extending
+any TTL.
+
+`propose_vault_admin`, `accept_vault_admin` and `pending_vault_admin` are the
+two-step admin transfer for the vault: the admin proposes, the proposed
+address accepts, and the pending proposal is readable until then.
+
+`add_withdrawal_request` queues a withdrawal request and
+`get_withdrawal_queue` pages the queue (at most 50 entries per call, starting
+at `cursor`, which defaults to `0`).
 
 `can_deposit()` returns true exactly when a positive deposit would pass the
 coverage gate (`is_covered` returns `Covered`). A front end can call it to

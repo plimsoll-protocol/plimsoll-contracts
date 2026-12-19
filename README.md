@@ -81,7 +81,10 @@ tested, step-by-step procedure in [docs/RUNBOOK.md](docs/RUNBOOK.md). How the
 two-step admin transfer works, and what to do when it should not go ahead, is
 in [docs/admin-transfer.md](docs/admin-transfer.md). Where the bytes in a
 contract wasm go, which features are the expensive ones and how the size
-checks work is in [docs/wasm-size.md](docs/wasm-size.md).
+checks work is in [docs/wasm-size.md](docs/wasm-size.md). Reserve quality
+classification criteria are in [docs/RESERVE_QUALITY.md](docs/RESERVE_QUALITY.md),
+and asset listing requirements and due diligence are in
+[docs/ASSET_LISTING.md](docs/ASSET_LISTING.md).
 
 ### Why it is Stellar-specific
 
@@ -142,6 +145,12 @@ ceiling, printing what it used against what it is allowed. Raise a ceiling
 deliberately, in the commit that needs the room, and say why; otherwise a new
 storage read or cross-contract call can slip onto another contract's hot path
 unnoticed.
+
+On every pull request the `gas-regression` job runs the same resource-budget
+tests on the PR and on its base branch, then compares the CPU and memory
+costs with `scripts/gas_diff.py`. It posts one table as a PR comment and fails
+when a call grows by more than 10% over the base branch, so an unintended
+regression is caught before it only shows up as a raised ceiling.
 
 Deploy your own copy to testnet. `deploy-testnet.sh` remains the one-command
 demo path and is a thin wrapper around the two scripts below:
@@ -394,6 +403,14 @@ Run it locally against your branch's base:
 
 It exits non-zero and prints the signature diff when SPEC.md is missing, so
 the failure names exactly what a reviewer would have had to reconstruct.
+
+Every `pub fn` in the contract sources must also have at least one entry in
+SPEC.md. The `test` job runs `scripts/check_spec_functions.py`, which fails
+and lists every undocumented function. Run it locally with:
+
+```bash
+python3 scripts/check_spec_functions.py
+```
 ## Commit conventions
 
 Commit messages and pull request titles follow [Conventional

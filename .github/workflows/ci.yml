@@ -47,6 +47,10 @@ jobs:
       # or untested code cannot ship. See docs/ERRORS.md.
       - name: Error-code coverage
         run: python3 scripts/check_error_coverage.py
+      # Every public contract function needs an entry in docs/SPEC.md. See
+      # scripts/check_spec_functions.py and README.md.
+      - name: Public functions are in docs/SPEC.md
+        run: python3 scripts/check_spec_functions.py
       # tests/e2e loads the wasm built above with contractimport!, so it is not
       # a default workspace member and runs only once that wasm exists.
       - name: Clippy (e2e)
@@ -142,6 +146,39 @@ jobs:
           SPEC_SYNC_BASE: ${{ github.event.pull_request.base.sha }}
           SPEC_SYNC_HEAD: ${{ github.sha }}
         run: ./.github/scripts/check-spec-sync.sh
+  gas-regression:
+    name: gas regression
+    # Automated CPU and memory regression check for the coverage-ledger hot
+    # calls on every pull request. Compares the resource-budget test output of
+    # the PR with the base branch and fails on a regression over 10%.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+      - name: Measure PR resource costs
+        run: python3 scripts/gas_diff.py measure /tmp/pr-gas.json
+      - name: Measure base resource costs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          git worktree add /tmp/base-ref "$BASE_SHA"
+          mkdir -p /tmp/base-ref/scripts
+          cp scripts/gas_diff.py /tmp/base-ref/scripts/gas_diff.py
+          cd /tmp/base-ref
+          python3 scripts/gas_diff.py measure /tmp/base-gas.json
+      - name: Generate gas regression report
+        run: python3 scripts/gas_diff.py report /tmp/base-gas.json /tmp/pr-gas.json /tmp/gas-report.md
+      - name: Comment on pull request
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/post_gas_comment.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" /tmp/gas-report.md
+
   wasm-size-report:
     name: wasm size report
     if: github.event_name == 'pull_request'
