@@ -282,7 +282,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let f = setup();
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
     let sequence = f.env.ledger().sequence();
@@ -393,7 +393,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
 #[test]
 fn covered_vault_event_schema_matches_the_snapshot() {
     let f = setup();
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
 
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
@@ -416,14 +416,14 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     let vault_id = f.env.register(
         CoveredVault,
         (
-            vault_admin,
-            Address::generate(&f.env),
+            vault_admin.clone(),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
             vault_admin,
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
@@ -447,21 +447,14 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.accept_admin();
     events.extend(take(&f.env, &vault_id));
 
-    let next_vault_admin = Address::generate(&f.env);
-    vault.propose_admin(&next_vault_admin);
-    events.extend(take(&f.env, &vault_id));
-
-    vault.accept_admin();
-    events.extend(take(&f.env, &vault_id));
-
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "deposited",
+        "withdrawal_queued",
         "withdrawn",
         "vault_admin_proposed",
         "vault_admin_transferred",
     ] {
-    for expected in ["deposited", "withdrawal_queued", "withdrawn"] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"

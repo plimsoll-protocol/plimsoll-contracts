@@ -9,6 +9,7 @@ members = [
   "contracts/upgrade-fixture-ledger",
   "tests/e2e",
   "tests/events",
+  "tests/benchmark",
   "examples/coverage-gate",
 ]
 # `tests/e2e` imports the built wasm, so it only compiles after

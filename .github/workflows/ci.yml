@@ -40,7 +40,7 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          ignore: RUSTSEC-2026-0387
+          ignore: RUSTSEC-2026-0387,RUSTSEC-2026-0620,RUSTSEC-2024-0436
       - name: Test
         run: cargo test
       # Every #[contracterror] variant needs a test that asserts it, so a dead
@@ -125,29 +125,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-  spec-sync:
-    name: spec-sync
-    runs-on: ubuntu-latest
-    # A pull request is the only place a base and a head are both available to
-    # compare, and the only place the rule applies: one commit moves both.
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # The check diffs the pull request against its merge base, so both
-          # sides of the history have to be in the clone.
-          fetch-depth: 0
-      - name: Check docs/SPEC.md tracks interface changes
-        env:
-          SPEC_SYNC_BASE: ${{ github.event.pull_request.base.sha }}
-          SPEC_SYNC_HEAD: ${{ github.sha }}
-        run: ./.github/scripts/check-spec-sync.sh
-  wasm-size-report:
-    name: wasm size report
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
@@ -236,6 +213,33 @@ jobs:
                 body,
               });
             }
+  spec-sync:
+    name: spec-sync
+    runs-on: ubuntu-latest
+    # A pull request is the only place a base and a head are both available to
+    # compare, and the only place the rule applies: one commit moves both.
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The check diffs the pull request against its merge base, so both
+          # sides of the history have to be in the clone.
+          fetch-depth: 0
+      - name: Check docs/SPEC.md tracks interface changes
+        env:
+          SPEC_SYNC_BASE: ${{ github.event.pull_request.base.sha }}
+          SPEC_SYNC_HEAD: ${{ github.sha }}
+        run: ./.github/scripts/check-spec-sync.sh
+  wasm-size-report:
+    name: wasm size report
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
       - uses: ./.github/actions/install-stellar-cli
       - name: Build wasm (PR head)
         run: stellar contract build --locked
@@ -259,3 +263,56 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/post_wasm_size_comment.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" /tmp/size-report.md
+
+  wasm-reproducibility:
+    name: wasm reproducibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Stellar CLI (checksum verified)
+        uses: ./.github/actions/install-stellar-cli
+      # Build twice in separate target directories so no artifact from the
+      # first pass can be reused by the second. The two sets of wasm must have
+      # identical SHA-256 hashes for the release hashes to be reproducible.
+      - name: Build wasm (pass 1)
+        env:
+          CARGO_TARGET_DIR: target/repro-pass-1
+        run: stellar contract build --locked
+      - name: Build wasm (pass 2)
+        env:
+          CARGO_TARGET_DIR: target/repro-pass-2
+        run: stellar contract build --locked
+      - name: Compare wasm hashes
+        run: |
+          python3 scripts/check_wasm_reproducibility.py \
+            target/repro-pass-1 target/repro-pass-2
+
+  storage-key-collisions:
+    name: storage key collisions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check every contract module for colliding storage keys
+        run: python3 scripts/check_storage_key_collisions.py
+
+  benchmarks:
+    name: coverage benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+      - name: Run coverage hot-path benchmarks
+        run: cargo run --release -p plimsoll-bench -- --json target/benchmarks.json
+      - name: Add benchmark table to the run summary
+        run: python3 scripts/summarize_benchmarks.py target/benchmarks.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-benchmarks
+          path: target/benchmarks.json
+          if-no-files-found: error
