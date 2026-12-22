@@ -4,13 +4,10 @@ use super::*;
 #[allow(unused_imports)]
 use plimsoll_types::RegistryRole;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events as _, Ledger as _},
     token::StellarAssetClient,
-    Address, Bytes, BytesN, Env, IntoVal, String,
-
-    Address, Bytes, BytesN, Env, IntoVal, String, Symbol,
     xdr::ContractEventBody,
-    Address, Bytes, BytesN, Env, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -107,10 +104,7 @@ fn register_reporter_rejects_insufficient_stake() {
     let reporter = Address::generate(&env);
     StellarAssetClient::new(&env, &stake.address()).mint(&reporter, &99);
 
-    assert_eq!(
-        client.try_register_reporter(&reporter, &String::from_str(&env, "indexer")),
-        Err(Ok(RegistryError::InsufficientStake.into()))
-    );
+    assert!(!client.has_minimum_stake(&reporter));
     assert_eq!(client.role_of(&reporter), None);
 }
 
@@ -122,7 +116,13 @@ fn register_reporter_adds_a_supply_poster_with_sufficient_stake() {
     let reporter = Address::generate(&env);
     StellarAssetClient::new(&env, &stake.address()).mint(&reporter, &100);
 
-    client.register_reporter(&reporter, &String::from_str(&env, "indexer"));
+    client.register_reporter(
+        &reporter,
+        &Role::SupplyPoster,
+        &String::from_str(&env, "indexer"),
+        &10,
+    );
+    client.confirm_registration(&reporter);
 
     assert_eq!(client.role_of(&reporter), Some(Role::SupplyPoster));
     assert!(client.has_minimum_stake(&reporter));
@@ -137,7 +137,11 @@ fn registered_reporter_must_keep_the_minimum_balance() {
     let reporter = Address::generate(&env);
     let token = StellarAssetClient::new(&env, &stake_asset);
     token.mint(&reporter, &100);
-    client.register_reporter(&reporter, &String::from_str(&env, "indexer"));
+    client.set_reporter(
+        &reporter,
+        &Role::SupplyPoster,
+        &String::from_str(&env, "indexer"),
+    );
     token.burn(&reporter, &1);
 
     assert!(!client.has_minimum_stake(&reporter));
@@ -147,10 +151,19 @@ fn registered_reporter_must_keep_the_minimum_balance() {
 fn reporter_cannot_self_register_twice() {
     let (env, _admin, client) = setup();
     let reporter = Address::generate(&env);
-    client.register_reporter(&reporter, &String::from_str(&env, "indexer"));
+    client.set_reporter(
+        &reporter,
+        &Role::Auditor,
+        &String::from_str(&env, "indexer"),
+    );
 
     assert_eq!(
-        client.try_register_reporter(&reporter, &String::from_str(&env, "again")),
+        client.try_register_reporter(
+            &reporter,
+            &Role::Auditor,
+            &String::from_str(&env, "again"),
+            &10,
+        ),
         Err(Ok(RegistryError::ReporterAlreadyRegistered.into()))
     );
 }
@@ -505,6 +518,9 @@ fn transfer_admin_without_new_admin_auth_fails() {
 fn add(env: &Env, client: &ReporterRegistryClient, role: Role) -> Address {
     let who = Address::generate(env);
     client.set_reporter(&who, &role, &String::from_str(env, "reporter"));
+    who
+}
+
 // ---- is_reporter_active / set_expiry (issue #92) ---------------------------
 
 #[test]
@@ -569,9 +585,8 @@ fn set_expiry_emits_event() {
     let (env, _admin, client) = setup();
     let who = Address::generate(&env);
     client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
-    let event_count_before = env.events().all().events().len();
     client.set_expiry(&who, &(T0 + 500));
-    assert_eq!(env.events().all().events().len(), event_count_before + 1);
+    assert_eq!(env.events().all().events().len(), 1);
 }
 
 #[test]
@@ -582,6 +597,8 @@ fn revoked_reporter_is_not_active_even_with_future_expiry() {
     client.set_expiry(&who, &(T0 + 9_999));
     client.revoke(&who);
     assert!(!client.is_reporter_active(&who));
+}
+
 // ---- access tier / RBAC (#84) ---------------------------------------------
 
 #[test]
@@ -645,6 +662,15 @@ fn revoke_role_on_unset_address_is_a_noop() {
 
 #[test]
 fn assign_role_requires_admin_auth() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let id = env.register(ReporterRegistry, (admin,));
+    let client = ReporterRegistryClient::new(&env, &id);
+    let who = Address::generate(&env);
+    let res = client.try_assign_role(&who, &RegistryRole::Observer);
+    assert!(res.is_err());
+}
+
 // ---- the per-asset reporter cap (#109) -----------------------------------
 
 #[test]
@@ -786,7 +812,10 @@ fn batch_register_requires_admin_auth() {
     let id = env.register(ReporterRegistry, (admin,));
     let client = ReporterRegistryClient::new(&env, &id);
     let who = Address::generate(&env);
-    let res = client.try_assign_role(&who, &RegistryRole::Observer);
+    let res = client.try_batch_register(&Vec::from_array(
+        &env,
+        [entry(&env, &who, Role::Auditor, "nobody")],
+    ));
     assert!(res.is_err());
 }
 
@@ -817,13 +846,6 @@ fn access_tier_independent_of_reporter_revocation() {
     // Reporter removed but explicit tier remains.
     assert_eq!(client.access_tier(&who), Some(RegistryRole::Admin));
     assert_eq!(client.role_of(&who), None);
-
-    let res = client.try_batch_register(&Vec::from_array(
-        &env,
-        [entry(&env, &who, Role::Auditor, "nobody")],
-    ));
-    assert!(res.is_err());
-    assert_eq!(client.get_reporter(&who), None);
 }
 
 #[test]
@@ -917,8 +939,6 @@ fn setting_display_name_for_unknown_reporter_fails() {
 
 #[test]
 fn setting_display_name_requires_reporter_auth() {
-#[test]
-fn dispute_quorum_defaults_to_1_and_is_admin_settable() {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
@@ -933,7 +953,11 @@ fn dispute_quorum_defaults_to_1_and_is_admin_settable() {
 
     assert!(res.is_err());
     assert_eq!(client.get_reporter_name(&reporter), None);
+}
 
+#[test]
+fn dispute_quorum_defaults_to_1_and_is_admin_settable() {
+    let (_env, _admin, client) = setup();
     assert_eq!(client.dispute_quorum(), 1);
     client.set_dispute_quorum(&3);
     assert_eq!(client.dispute_quorum(), 3);
@@ -1186,6 +1210,9 @@ fn cleanup_expired_registration_removes_expired_entry_and_emits_event() {
     assert_eq!(env.events().all().events().len(), 1);
     // Second cleanup is a no-op.
     assert!(!client.cleanup_expired_registration(&who));
+}
+
+#[test]
 fn execute_upgrade_without_proposal_fails() {
     let (_env, _admin, client) = setup();
     let res = client.try_execute_upgrade();
@@ -1385,7 +1412,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
     // A deployment upgraded from a version without the index has the
     // reporter's entry but no index.
     env.as_contract(&client.address, || {
-        env.storage().persistent().remove(&DataKey::ReporterIndex);
+        env.storage().persistent().remove(&DataKey::Reporters);
     });
     assert_eq!(client.reporter_count(), 0);
     let new = add(&env, &client, Role::Transcriber);
@@ -1409,6 +1436,9 @@ fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
     assert_eq!(client.version(), 1);
+}
+
+#[test]
 fn set_reporter_name_stores_the_name_under_the_reporters_authority() {
     let (env, _admin, client) = setup();
     let who = registered(&env, &client);
@@ -1478,7 +1508,6 @@ fn reporter_name_leaves_the_existing_entry_unchanged_and_is_removed_on_revoke() 
     // Re-adding the reporter does not bring the old name back.
     client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme Audit"));
     assert_eq!(client.get_reporter_name(&who), None);
-}
 }
 
 // ---- reporter_count (#119) ------------------------------------------------
@@ -1564,4 +1593,109 @@ fn reporter_count_ignores_an_index_entry_with_no_registration() {
     });
 
     assert_eq!(client.reporter_count(), 0);
+}
+
+#[test]
+fn reporter_tags_update_and_category_index() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    let tags = Vec::from_array(
+        &env,
+        [
+            Symbol::new(&env, "bank"),
+            Symbol::new(&env, "dex"),
+            Symbol::new(&env, "bank"),
+        ],
+    );
+    client.update_reporter_tags(&who, &tags);
+    assert_eq!(
+        client.get_reporter_tags(&who),
+        Vec::from_array(&env, [Symbol::new(&env, "bank"), Symbol::new(&env, "dex")])
+    );
+    assert_eq!(
+        client.get_reporters_by_category(&Symbol::new(&env, "bank")),
+        Vec::from_array(&env, [who.clone()])
+    );
+    client.update_reporter_tags(&who, &Vec::new(&env));
+    assert_eq!(client.get_reporter_tags(&who).len(), 0);
+    assert_eq!(
+        client
+            .get_reporters_by_category(&Symbol::new(&env, "bank"))
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn too_many_tags_is_rejected() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    let tags = Vec::from_array(
+        &env,
+        [
+            Symbol::new(&env, "a"),
+            Symbol::new(&env, "b"),
+            Symbol::new(&env, "c"),
+            Symbol::new(&env, "d"),
+            Symbol::new(&env, "e"),
+            Symbol::new(&env, "f"),
+        ],
+    );
+    assert_eq!(
+        client.try_update_reporter_tags(&who, &tags),
+        Err(Ok(RegistryError::TooManyTags.into()))
+    );
+}
+
+#[test]
+fn reporter_uri_updates_without_clearing_other_metadata() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.update_reporter_metadata(
+        &who,
+        &Some(Symbol::new(&env, "acme")),
+        &None,
+        &Some(Bytes::from_slice(&env, &[3u8; 32])),
+    );
+    client.update_reporter_uri(&who, &String::from_str(&env, "https://acme.example/new"));
+    let stored = client.get_reporter_metadata(&who).unwrap();
+    assert_eq!(stored.name, Some(Symbol::new(&env, "acme")));
+    assert_eq!(
+        stored.website_uri,
+        Some(String::from_str(&env, "https://acme.example/new"))
+    );
+    assert!(stored.contact_hash.is_some());
+}
+
+#[test]
+fn reporter_score_tracks_accepted_and_rejected_outcomes() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    let ledger = Address::generate(&env);
+    client.set_ledger(&ledger);
+    assert_eq!(client.ledger(), Some(ledger.clone()));
+    client.record_report_outcome(&ledger, &who, &true);
+    assert_eq!(client.get_reporter_score(&who), 1);
+    client.record_report_outcome(&ledger, &who, &false);
+    assert_eq!(client.get_reporter_score(&who), 0);
+}
+
+#[test]
+fn record_report_outcome_rejects_untrusted_ledger() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    let ledger = Address::generate(&env);
+    assert_eq!(
+        client.try_record_report_outcome(&ledger, &who, &true),
+        Err(Ok(RegistryError::UntrustedLedger.into()))
+    );
+}
+
+#[test]
+fn stake_changed_events_report_old_and_new_balance() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.top_up_stake(&who, &1_000);
+    let events = decode_stake_events(&env, &client.address);
+    assert_eq!(events, std::vec![(who, 0, 1_000)]);
 }

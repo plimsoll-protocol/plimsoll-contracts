@@ -203,12 +203,15 @@ fn policy(env: &Env) -> Policy {
 /// One cross-contract call. Returns true only when `is_covered` returns
 /// `Covered`; `Stale` and `Uncovered` both block acceptance.
 fn covered(env: &Env, p: &Policy) -> bool {
-    CoverageLedgerClient::new(env, &p.ledger).is_covered(
-        &p.asset,
-        &p.min_bps,
-        &p.max_age,
-        &p.min_tier,
-    ) == CoverageStatus::Covered
+    matches!(
+        CoverageLedgerClient::new(env, &p.ledger).is_covered(
+            &p.asset,
+            &p.min_bps,
+            &p.max_age,
+            &p.min_tier,
+        ),
+        CoverageStatus::Covered(_)
+    )
 }
 
 #[contractimpl]

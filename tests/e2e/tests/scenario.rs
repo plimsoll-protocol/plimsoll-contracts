@@ -13,6 +13,8 @@
 //! cargo test -p plimsoll-e2e
 //! ```
 
+#![allow(clippy::too_many_arguments)]
+
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     token::{StellarAssetClient, TokenClient},
@@ -106,6 +108,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
             MAX_AGE,
             vault::Tier::IssuerSigned,
             vault_admin.clone(),
+            i128::MAX,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
@@ -210,10 +213,10 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     assert_eq!(coverage.reserves, 1_020 * UNIT);
     assert_eq!(coverage.tier, ledger::Tier::IssuerSigned);
     assert_eq!(coverage.report_as_of, T0);
-    assert_eq!(
+    assert!(matches!(
         ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned),
-        ledger::CoverageStatus::Covered
-    );
+        ledger::CoverageStatus::Covered(_)
+    ));
     // The vault's policy demands no more than the issuer tier, so an auditor
     // requirement is a different question with a different answer.
     assert_eq!(
@@ -315,11 +318,14 @@ fn upgrade_preserves_all_existing_storage_values() {
     let vault_id = env.register(
         vault::WASM,
         (
+            admin.clone(),
             ledger_id.clone(),
             sac.clone(),
             MIN_BPS,
             MAX_AGE,
             vault::Tier::IssuerSigned,
+            admin.clone(),
+            i128::MAX,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
@@ -424,7 +430,10 @@ fn upgrade_preserves_all_existing_storage_values() {
         ledger.coverage(&sac, &ledger::Tier::Transcribed),
         Some(coverage_before)
     );
-    assert!(ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned));
+    assert!(matches!(
+        ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned),
+        ledger::CoverageStatus::Covered(_)
+    ));
 
     // Vault storage and interactions remain intact after ledger upgrade.
     assert_eq!(vault.config(), vault_cfg_before);
