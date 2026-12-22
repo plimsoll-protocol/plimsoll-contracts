@@ -51,9 +51,12 @@ def enum_body(text: str, start: int):
     return None
 
 
-def variants(body: str) -> dict:
-    """Variant name -> discriminant, counting implicit ones like the compiler."""
+def variants(body: str) -> tuple[dict, list]:
+    """Variant name -> discriminant, plus defects that make the enum invalid."""
     found: dict = {}
+    issues: list = []
+    declared: dict = {}
+    by_number: dict = {}
     next_value = 0
     for raw in body.splitlines():
         line = raw.split("//", 1)[0].strip()
@@ -61,24 +64,39 @@ def variants(body: str) -> dict:
             continue
         match = VARIANT.match(line)
         if match is None:
+            issues.append(f"cannot parse variant line {line!r}")
             continue
         name, explicit = match.group(1), match.group(2)
         value = int(explicit) if explicit is not None else next_value
+        if name in declared:
+            issues.append(
+                f"{name} is declared more than once "
+                f"({declared[name]} and {value})"
+            )
+        declared[name] = value
+        by_number.setdefault(value, []).append(name)
         found[name] = value
         next_value = value + 1
-    return found
+    for value in sorted(by_number):
+        names = sorted(set(by_number[value]))
+        if len(by_number[value]) > 1 and len(names) > 1:
+            issues.append(f"{' and '.join(names)} share the number {value}")
+    return found, issues
 
 
-def parse_errors(text: str, path: str) -> dict:
-    """Enum name -> (path, {variant: discriminant}) for one source file."""
+def parse_errors(text: str, path: str) -> tuple[dict, dict]:
+    """Enums and their defects, keyed by name, for one source file."""
     found: dict = {}
+    defects: dict = {}
     for marker in CONTRACTERROR.finditer(text):
         parsed = enum_body(text, marker.end())
         if parsed is None:
             continue
         name, body = parsed
-        found[name] = (path, variants(body))
-    return found
+        values, issues = variants(body)
+        found[name] = (path, values)
+        defects[name] = issues
+    return found, defects
 
 
 def rust_sources(root: str):
@@ -119,16 +137,31 @@ def collect(root: str, ref: str | None) -> dict:
     """Every error enum, keyed by enum name, from `ref` or the working tree."""
     enums: dict = {}
     problems: list = []
+    unusable_base: set = set()
     sources = base_sources(root, ref) if ref is not None else rust_sources(root)
     for path, text in sources:
-        for name, (where, values) in parse_errors(text, path).items():
+        parsed, defects = parse_errors(text, path)
+        for name, (where, values) in parsed.items():
             if name in enums and enums[name][1] != values:
                 problems.append(
                     f"{name}: defined twice with different numbers ({enums[name][0]} "
                     f"and {where}); annotate one enum per name"
                 )
+            if defects.get(name):
+                if ref is not None:
+                    # The base enum is invalid (duplicate/malformed discriminants),
+                    # so it has no single numbering to preserve. Skip it below.
+                    unusable_base.add(name)
+                else:
+                    problems.extend(
+                        f"{name} ({where}): {issue}" for issue in defects[name]
+                    )
             enums.setdefault(name, (where, values))
-    return {"enums": enums, "problems": problems}
+    return {
+        "enums": enums,
+        "problems": problems,
+        "unusable_base": unusable_base,
+    }
 
 
 def compare(before: dict, after: dict) -> list:
@@ -193,7 +226,15 @@ def main(argv) -> int:
 
     before = collect(root, args.base)
     after = collect(root, None)
-    if not before["enums"]:
+    for name in sorted(before["unusable_base"]):
+        print(
+            f"note: {name} at {args.base} has duplicate or malformed error "
+            "discriminants, so its numbering cannot be compared; checking "
+            "the working tree only.",
+            file=sys.stderr,
+        )
+        before["enums"].pop(name, None)
+    if not before["enums"] and not before["unusable_base"]:
         print(
             f"no contract error enums found at {args.base}: is that a revision "
             f"of this repository? (try --base origin/main after `git fetch`)",

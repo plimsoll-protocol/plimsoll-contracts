@@ -23,6 +23,7 @@ without an issue that says so: the indexer decodes them.
 
 ```
 crates/types/src/lib.rs              shared types, bps math, TTL constants, client traits
+crates/validation/src/lib.rs         shared validation rules and ValidationError
 contracts/reporter-registry/src/     lib.rs + test.rs
 contracts/coverage-ledger/src/       lib.rs + test.rs
 contracts/covered-vault/src/         lib.rs + test.rs

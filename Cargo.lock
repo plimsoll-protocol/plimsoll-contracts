@@ -405,6 +405,7 @@ name = "coverage-ledger"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "reporter-registry",
  "serde_json",
  "soroban-sdk",
@@ -1389,6 +1390,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "plimsoll-validation"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1582,6 +1590,7 @@ name = "reporter-registry"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 
@@ -2233,6 +2242,7 @@ name = "upgrade-fixture-ledger"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 
@@ -2241,6 +2251,7 @@ name = "upgrade-fixture-registry"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 

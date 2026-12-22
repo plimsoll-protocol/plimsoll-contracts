@@ -6,7 +6,7 @@
 #
 #   type(scope): subject
 #
-#   type    one of feat, fix, docs, ci, test, chore, perf, security
+#   type    one of feat, fix, refactor, docs, ci, test, chore, perf, security
 #   scope   one of types, registry, ledger, vault, spec, deploy, ci, deps
 #             (may be omitted when a change spans several crates)
 #   subject at least 1 character after ": "; whole header at most 100 characters
@@ -17,7 +17,7 @@
 #   validate-commits.sh            # defaults to commits on this branch not on main
 set -euo pipefail
 
-TYPES='feat|fix|docs|ci|test|chore|perf|security'
+TYPES='feat|fix|refactor|docs|ci|test|chore|perf|security'
 SCOPES='types|registry|ledger|vault|spec|deploy|ci|deps'
 MAX_HEADER_LEN=100
 
