@@ -473,3 +473,19 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &render_snapshot("covered-vault", &events),
     );
 }
+
+#[test]
+fn reporter_registry_grace_event_schema_matches_the_snapshot() {
+    let f = setup();
+    let registry = ReporterRegistryClient::new(&f.env, &f.registry_id);
+    let events_before = take(&f.env, &f.registry_id).len();
+    registry.set_reporter_grace_ledgers(&f.auditor, &5);
+    let events = take(&f.env, &f.registry_id)
+        .into_iter()
+        .skip(events_before)
+        .collect::<std::vec::Vec<_>>();
+    assert_snapshot(
+        "reporter-registry.events.json",
+        &render_snapshot("reporter-registry", &events),
+    );
+}

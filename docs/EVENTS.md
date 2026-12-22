@@ -272,6 +272,19 @@ Testnet: the indexer's supply poster was registered in
 Raised by `set_stake_requirement` whenever the admin changes the XLM SAC or
 minimum balance. Consumers should treat the event as the latest configured
 balance requirement; it does not represent XLM held by the registry.
+
+### `reporter_grace_ledgers_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_grace_ledgers_set` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `grace_ledgers` | `u32` |
+
+Raised by `set_reporter_grace_ledgers` after updating the reporter's grace
+period. The value is the number of ledgers after the configured expiry during
+which the reporter remains eligible to post reports.
+
 ### `reporter_registration_proposed`
 
 | | Name | Type |

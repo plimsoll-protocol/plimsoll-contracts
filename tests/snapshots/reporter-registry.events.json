@@ -1,0 +1,15 @@
+{
+  "contract": "reporter-registry",
+  "events": [
+    {
+      "name": "reporter_grace_ledgers_set",
+      "topics": [
+        "reporter_grace_ledgers_set",
+        "<account>"
+      ],
+      "data": {
+        "grace_ledgers": 5
+      }
+    }
+  ]
+}
