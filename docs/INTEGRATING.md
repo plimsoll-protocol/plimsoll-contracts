@@ -16,6 +16,41 @@ it.
 Who may call what — including who can post a report and what an unauthorised
 call returns — is in [auth-model.md](auth-model.md).
 
+## For DeFi protocols
+
+A lending market, AMM, vault or payment contract uses Plimsoll as an input
+check on new exposure to an asset. A practical pattern:
+
+- **Gate the way in.** Check coverage before accepting a deposit, minting a
+  receipt token, opening a borrow position or listing the asset in a pool.
+- **Do not gate the way out.** Withdrawals, redemptions and repayments must
+  work while the asset is uncovered or its figures are stale, so users can
+  exit. `covered-vault` follows this rule.
+- **Check every asset separately.** For a two-asset pool or a multi-collateral
+  market, run the check for each asset you take in, with the policy for that
+  asset.
+- **Ask at execution time.** Do not cache a previous result. The answer
+  changes as reports age, reporters are revoked and new figures arrive.
+- **Distinguish stale from under-backed.** `is_covered` returns `Covered`,
+  `Stale` or `Uncovered` (and the ledger's `Paused` error while paused). Use
+  `coverage_status` for UI wording and `coverage` for the figures behind a
+  refusal.
+- **Write down the policy.** Record `min_bps`, `max_age` and `min_tier` per
+  asset in your deployment config and tell users what they mean. Changing
+  them changes when your protocol refuses deposits.
+
+A short integration checklist:
+
+1. Store the coverage-ledger id and each asset's SAC address in config.
+2. Call `is_covered` in the function that creates new exposure, before any
+   state change or token transfer.
+3. Reject with your own error code when the status is not `Covered`.
+4. Keep exit paths callable while the check fails.
+5. Test covered, stale, under-backed, unlisted, revoked-reporter and paused
+   cases against the real contracts (see [Testing your integration](#testing-your-integration)).
+6. Watch `upgrade_proposed` events so a library upgrade cannot surprise you;
+   see [the upgrade and migration guide](upgrade-migration.md).
+
 ## What the call gives you
 
 ```rust
@@ -29,11 +64,22 @@ is_covered(sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> Coverage
 - both are at most `max_age` seconds old;
 - reserves divided by supply is at least `min_bps` basis points.
 
-**It never fails.** Every way an asset can fall short comes back as `false`,
-so you can gate on the result without handling errors. A missing figure, a
-stale one, a weak signer and an asset nobody listed all read as `false`. If
-you need to know *why* the answer is `false`, `coverage(sac, min_tier)`
-returns the figures behind it (see [Telling users why](#telling-users-why)).
+The result is a `CoverageStatus`:
+
+- `Covered` — the asset passes your policy; accept it.
+- `Stale` — a required figure is older than `max_age`; refuse new exposure.
+- `Uncovered` — no qualifying figure exists, the asset is unlisted, or
+  coverage is below `min_bps`; refuse new exposure.
+
+A missing figure, a stale one, a weak signer and an asset nobody listed all
+come back as `Stale` or `Uncovered`, so you do not need to handle a contract
+error for those cases. The exception is an incident pause: while an admin has
+paused the ledger, the call aborts with the ledger's `Paused` error instead of
+returning a status. Treat that as a refusal and keep exit paths open. If you
+need the status or the figures behind a refusal without risking that abort,
+read `coverage_status(sac, min_bps, max_age, min_tier)` (which returns
+`Covered`, `Stale`, `Uncovered` or `Paused`) or `coverage(sac, min_tier)`; see
+[Telling users why](#telling-users-why).
 
 ## 1. Add the dependency
 
@@ -108,7 +154,6 @@ covered, and `is_open` lets a front end ask in advance:
 //! also fails if the guide's copy of this file drifts from it.
 #![no_std]
 
-use plimsoll_types::{is_covered, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD};
 use plimsoll_types::{CoverageLedgerClient, CoverageStatus, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env,
@@ -158,13 +203,15 @@ fn policy(env: &Env) -> Policy {
 /// One cross-contract call. Returns true only when `is_covered` returns
 /// `Covered`; `Stale` and `Uncovered` both block acceptance.
 fn covered(env: &Env, p: &Policy) -> bool {
-    is_covered(env, &p.ledger, &p.asset, p.min_bps, p.max_age, p.min_tier)
-    CoverageLedgerClient::new(env, &p.ledger).is_covered(
-        &p.asset,
-        &p.min_bps,
-        &p.max_age,
-        &p.min_tier,
-    ) == CoverageStatus::Covered
+    matches!(
+        CoverageLedgerClient::new(env, &p.ledger).is_covered(
+            &p.asset,
+            &p.min_bps,
+            &p.max_age,
+            &p.min_tier,
+        ),
+        CoverageStatus::Covered(_)
+    )
 }
 
 #[contractimpl]
@@ -269,7 +316,7 @@ Pick it from the asset's reporting cadence:
   days for the report to be published and posted.
 - Weekly statements: about 8 days. The PUSD demo vault uses 7 days.
 - Supply is normally posted by the indexer every few minutes, so it is rarely
-  what makes `is_covered` false. The reserve report usually is.
+  what makes `is_covered` return `Stale` or `Uncovered`. The reserve report usually is.
 
 The check is inclusive: a figure exactly `max_age` seconds old is still
 fresh. `u64::MAX` switches freshness off entirely, which leaves you trusting
@@ -292,7 +339,7 @@ reports at `min_tier` or stronger that still count, `is_covered` judges the
 one with the latest `as_of`. Ties go to the higher tier, then to the reporter
 who posted at that tier first. So with `min_tier = IssuerSigned`, a new issuer
 report showing 95% outweighs an older auditor report showing 110%, and the
-answer is `false` at `min_bps = 10_000`. If only auditors' figures should
+answer is `Uncovered` at `min_bps = 10_000`. If only auditors' figures should
 decide, ask for `AuditorSigned`.
 
 ## 5. Edge cases
@@ -306,8 +353,8 @@ When the latest snapshot's `amount` is 0, `coverage_bps` returns `u32::MAX`
 whatever the reserves, even zero
 ([crates/types/src/lib.rs](../crates/types/src/lib.rs), `coverage_bps`:
 `if supply <= 0 { return u32::MAX; }`). Nothing is owed, so nothing is
-uncovered, and `is_covered` is `true` for any `min_bps`, as long as both
-figures are fresh and the tier qualifies.
+uncovered, and `is_covered` returns `Covered` for any `min_bps`, as long as
+both figures are fresh and the tier qualifies.
 
 This is correct for the question Plimsoll answers, but it means a brand-new
 asset with nothing in circulation passes. If that matters to you, also read
@@ -315,21 +362,20 @@ asset with nothing in circulation passes. If that matters to you, also read
 
 *Test: `zero_supply_reads_as_max_bps_and_is_covered`.*
 
-### No report or no snapshot is `false`
+### No report or no snapshot is `Uncovered`
 
 `coverage` returns `None` when there is no supply snapshot, or no counting
-report at `min_tier` or stronger. `is_covered` turns `None` into `false`
-([contracts/coverage-ledger/src/lib.rs](../contracts/coverage-ledger/src/lib.rs),
-`coverage`, where `read_persistent(...)?` and `best_report(...)?` return
-early, and `is_covered`'s `None => return false`). An asset that was never
-listed has neither, so it is `false` too.
+report at `min_tier` or stronger. `coverage_status` turns `None` into
+`Uncovered`, and `is_covered` then answers `Uncovered`
+([contracts/coverage-ledger/src/lib.rs](../contracts/coverage-ledger/src/lib.rs)).
+An asset that was never listed has neither, so it is `Uncovered` too.
 
 *Tests: `no_report_is_not_covered`, `no_snapshot_is_not_covered`,
 `unlisted_asset_is_not_covered`.*
 
 ### Freshness uses the report's `as_of` and the snapshot's post time
 
-`is_covered` computes `now.saturating_sub(t) <= max_age` for
+`coverage_status` computes `now.saturating_sub(t) <= max_age` for
 `t = coverage.supply_timestamp` and `t = coverage.report_as_of`, where `now`
 is the ledger close time (`is_covered` in
 [contracts/coverage-ledger/src/lib.rs](../contracts/coverage-ledger/src/lib.rs)).
@@ -370,16 +416,16 @@ Issuer-signed reports always count.
 Soroban archives a storage entry whose TTL runs out. Since Protocol 23 the
 host restores archived entries in a transaction's footprint automatically.
 Simulation adds the restoration and the submitter pays its rent, so
-`is_covered` never sees an archived entry and never answers `false` *because*
-of archival. It answers from the restored figures
+`is_covered` never sees an archived entry and never answers `Uncovered`
+*because* of archival. It answers from the restored figures
 ([SPEC.md](SPEC.md#archival-behaviour)).
 
 Reports and snapshots are written with a TTL of `PERSISTENT_EXTEND_TO`,
 about 90 days, and reads only extend it. So an entry can only be archived
 once at least 90 days have passed since it was posted, and a restored one is
 always at least that old. With any `max_age` under 90 days, an archived
-report or snapshot fails freshness and `is_covered` is `false`, which is the
-right answer for figures nobody has updated in three months. Your users'
+report or snapshot fails freshness and `is_covered` returns `Uncovered`, which
+is the right answer for figures nobody has updated in three months. Your users'
 transactions may cost slightly more the first time an archived entry is
 restored.
 
@@ -387,21 +433,34 @@ restored.
 
 ## Telling users why
 
-`is_covered` gives a yes or no. To explain a no, read the figures it judged:
+`coverage_status` returns the full verdict in one call, including the paused
+state, without aborting:
+
+```rust
+coverage_status(sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> CoverageStatus
+```
+
+| Result | Meaning |
+| --- | --- |
+| `Covered(bps)` | Passes your policy; `bps` is the accepted ratio |
+| `Stale { last_bps, age_ledgers }` | A figure is older than `max_age`; `last_bps` is the last known ratio |
+| `Uncovered` | No supply snapshot or no counting report at `min_tier` or above, or the ratio is below `min_bps` |
+| `Paused` | An admin paused the ledger for an incident |
+
+When the status is `Uncovered` and you want the figures it judged, read:
 
 ```rust
 coverage(sac: Address, min_tier: Tier) -> Option<Coverage>
 ```
 
-| Result | Meaning |
-| --- | --- |
-| `None` | No supply snapshot, or no counting report at `min_tier` or above |
-| `bps < min_bps` | Under-backed |
-| `now - supply_timestamp > max_age` | Supply snapshot out of date |
-| `now - report_as_of > max_age` | Reserve report out of date |
+`coverage` returns `None` when there is no supply snapshot or no counting
+report. Otherwise its `bps`, `supply_timestamp` and `report_as_of` show which
+condition failed: `bps < min_bps` is under-backed, and
+`now - supply_timestamp > max_age` or `now - report_as_of > max_age` means a
+figure is out of date.
 
-`coverage` is also in `CoverageLedgerClient`. Front ends can call it with a
-simulated read and need no transaction.
+`coverage` and `coverage_status` are also in `CoverageLedgerClient`. Front ends
+can call them with a simulated read and need no transaction.
 
 ## Cost
 
@@ -410,8 +469,9 @@ latest snapshot, the stored reports at the tiers you accept, and asks the
 registry about the winning report's reporter. An issuer-signed winner costs
 no registry call, and an auditor or transcriber winner costs one. CI fails if
 `is_covered` grows past the ceiling in
-[resource-budgets.json](../resource-budgets.json), currently 155,000 CPU
-instructions and 84,000 bytes of memory.
+[resource-budgets.json](../resource-budgets.json), currently 300,000 CPU
+instructions and 134,000 bytes of memory. See [the gas cost guide](gas-costs.md)
+for how to measure your own path.
 
 ## Testing your integration
 

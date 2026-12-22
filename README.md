@@ -77,7 +77,13 @@ What each actor (admins, supply poster, reporters, issuers, anyone) can make
 the ledger say, what limits them and what an integrator should do about it is
 in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Every admin operation
 (upgrades, moving admin to a multisig, onboarding and revoking reporters) is a
-tested, step-by-step procedure in [docs/RUNBOOK.md](docs/RUNBOOK.md). How the
+tested, step-by-step procedure in [docs/RUNBOOK.md](docs/RUNBOOK.md). How an
+upgrade is proposed, detected and migrated, and what integrators must check
+before it executes, is in [docs/upgrade-migration.md](docs/upgrade-migration.md).
+How a new reporter goes from key generation to a first counted report is in
+[docs/reporter-onboarding.md](docs/reporter-onboarding.md). How CPU, memory
+and fees are measured for the common calls is in
+[docs/gas-costs.md](docs/gas-costs.md). How the
 two-step admin transfer works, and what to do when it should not go ahead, is
 in [docs/admin-transfer.md](docs/admin-transfer.md). Where the bytes in a
 contract wasm go, which features are the expensive ones and how the size

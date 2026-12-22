@@ -3,12 +3,10 @@
 extern crate std;
 
 use super::*;
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient as LedgerClient};
-use plimsoll_types::{CoverageStatus, Role, PERSISTENT_EXTEND_TO};
 use coverage_ledger::{
     CoverageLedger, CoverageLedgerClient as LedgerClient, MAX_SUPPLY_LEDGER_AGE,
 };
-use plimsoll_types::{Role, PERSISTENT_EXTEND_TO};
+use plimsoll_types::{CoverageStatus, CoveredInfo, Role, PERSISTENT_EXTEND_TO};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, Ledger as _},
@@ -285,7 +283,7 @@ fn weaker_tier_does_not_count() {
     assert_eq!(
         f.ledger
             .is_covered(&f.sac, &10_000, &DAY, &Tier::Transcribed),
-        CoverageStatus::Covered
+        CoverageStatus::Covered(CoveredInfo { bps: 10_000 })
     );
 }
 
