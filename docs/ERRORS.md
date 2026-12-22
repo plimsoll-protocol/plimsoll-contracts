@@ -266,6 +266,21 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
+### 19 `InvalidSuspensionDuration`
+
+- **Raised by:** `suspend_reporter(reporter, duration_secs)`.
+- **Cause:** `duration_secs` is zero, so the suspension would end immediately.
+- **Remedy:** Pass a positive duration in seconds, or use
+  `unsuspend_reporter` to lift an existing suspension.
+
+### 20 `NotSlashAuthority`
+
+- **Raised by:** `reporter-registry.slash_stake(caller, reporter, amount)`.
+- **Cause:** `caller` is not the slash authority configured by the registry
+  admin with `set_slash_authority`, or no authority is configured.
+- **Remedy:** Have the registry admin set the vault as slash authority first,
+  and call through that vault.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -509,6 +524,19 @@ when several apply the caller sees the first:
   `InvalidUri`). `doc_hash` is what proves the content, so a stable, short
   link is fine.
 
+### 26 `AssetFrozen`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** An admin froze the asset with `freeze_asset`, halting new reports.
+- **Remedy:** Wait for `unfreeze_asset`, or ask the admin to lift the freeze.
+
+### 27 `InvalidCoverageWindow`
+
+- **Raised by:** `set_asset_coverage_window`.
+- **Cause:** `max_age_secs` is zero, which would make every figure stale.
+- **Remedy:** Pass a positive number of seconds, or clear the override with
+  `clear_asset_coverage_window`.
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end
@@ -516,37 +544,22 @@ users meet most.
 
 ### 1 `InvalidAmount`
 
-- **Raised by:** `deposit`, `request_withdraw`.
-- **Cause:** `amount` is zero or negative. On `deposit` it is also raised if
-  the new balance would overflow `i128`, which no real asset can reach.
+- **Raised by:** `deposit`, `withdraw`, `request_withdraw`.
+- **Cause:** `amount` is zero or negative, or a deposit would overflow `i128`.
 - **Remedy:** Send a positive amount in the asset's smallest unit.
 
 ### 2 `NotCovered`
 
 - **Raised by:** `deposit`.
-- **Cause:** `coverage-ledger.is_covered(asset, min_bps, max_age, min_tier)`
-  answered `false` with the vault's stored config. This error covers all of
-  the following, which the vault does not tell apart:
-  - No supply snapshot exists, or no report counts at `min_tier` or above.
-  - The supply snapshot was posted more than `max_age` seconds ago.
-  - The chosen report's `as_of` is more than `max_age` seconds ago.
-  - Coverage is below `min_bps`.
-- **Remedy:** Users should wait. The asset will be accepted again once fresh
-  figures show it is covered, and withdrawals are never blocked. A paused
-  ledger raises `Paused` from `deposit` instead of `NotCovered`, so check
-  `coverage-ledger.is_paused()` to tell the two apart. Front ends should call
-  `can_deposit()` before offering a deposit, and to explain the
-  refusal, read `config()` and then
-  `coverage-ledger.coverage(asset, min_tier)`:
-  - `None` means a figure is missing.
-  - `bps < min_bps` means the asset is under-backed.
-  - `now - supply_timestamp > max_age` or `now - report_as_of > max_age`
-    means the figures are out of date.
+- **Cause:** The ledger's `is_covered` returned `false` for the vault's stored
+  config (missing, stale, or below `min_bps`).
+- **Remedy:** Wait for fresh covered figures; call `can_deposit()` before
+  depositing. Withdrawals are never coverage-gated.
 
 ### 3 `InsufficientBalance`
 
-- **Raised by:** `request_withdraw`, `execute_withdraw`.
-- **Cause:** `amount` is more than the caller's balance in the vault.
+- **Raised by:** `request_withdraw`, `withdraw`, `execute_withdraw`.
+- **Cause:** `amount` is more than the caller's vault balance.
 - **Remedy:** Read `balance(of)` and withdraw at most that.
 
 ### 4 `InvalidThreshold`
@@ -554,30 +567,64 @@ users meet most.
 - **Raised by:** the vault constructor.
 - **Cause:** `large_withdrawal_threshold` is negative.
 - **Remedy:** Configure a non-negative amount in the asset's smallest unit.
-### 4 `NoPendingAdmin`
-
-- **Raised by:** `accept_admin`.
-- **Cause:** No admin transfer has been proposed with `propose_admin`.
-- **Remedy:** Have the current vault admin call `propose_admin(new_admin)` first.
-### 4 `InvalidDelay`
-
-- **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
-- **Cause:** Adding the configured delay to the current ledger timestamp
-  overflows `u64`.
-- **Remedy:** Configure a delay that fits in the remaining timestamp range.
 
 ### 5 `NoPendingWithdrawal`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The caller has no queued withdrawal.
-- **Remedy:** Call `request_withdraw` and execute it after its available time.
+- **Remedy:** Call `request_withdraw` and execute after its available time.
 
 ### 6 `WithdrawalDelayNotElapsed`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The queued withdrawal's `available_at` is later than the current
-  ledger timestamp.
+  timestamp.
 - **Remedy:** Retry at or after `available_at`.
+
+### 7 `NoPendingAdmin`
+
+- **Raised by:** `accept_admin`, `accept_vault_admin`.
+- **Cause:** No admin transfer has been proposed.
+- **Remedy:** Call `propose_admin(new_admin)` first.
+
+### 8 `InvalidDelay`
+
+- **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
+- **Cause:** Adding the delay to the current timestamp overflows `u64`.
+- **Remedy:** Configure a delay that fits in the remaining timestamp range.
+
+### 9 `Unauthorized`
+
+- **Raised by:** `update_thresholds`.
+- **Cause:** The caller is not the stored vault admin.
+- **Remedy:** Call with the current vault admin and their auth.
+
+### 10 `InvalidSlashConfig`
+
+- **Raised by:** `set_slash_config`, `slash_reporter`.
+- **Cause:** `slash_bps` is zero or above 10,000, or slashing is called before
+  a config is set.
+- **Remedy:** Call `set_slash_config` with 1..=10,000 basis points.
+
+### 11 `DisputeNotConfirmed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The report id has no dispute, or its dispute has not reached the
+  registry rejection quorum.
+- **Remedy:** Wait until `registry.dispute_confirmed(report_id)` is true.
+
+### 12 `InvalidSlashAmount`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The computed slash amount rounds down to zero or overflows `i128`.
+- **Remedy:** Use a reporter with stake large enough for the configured slash
+  fraction.
+
+### 13 `AlreadySlashed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The same report id was already slashed.
+- **Remedy:** Nothing; each report id can be slashed once.
 
 ## Errors from the asset contract
 

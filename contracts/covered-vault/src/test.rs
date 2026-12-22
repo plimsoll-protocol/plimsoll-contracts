@@ -5,11 +5,7 @@ use coverage_ledger::{CoverageLedger, CoverageLedgerClient as LedgerClient, Ledg
 use plimsoll_types::Role;
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
-    token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env, IntoVal, String,
-
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     xdr::{ContractEvent, ContractEventBody},
     Address, BytesN, Env, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
@@ -21,17 +17,16 @@ const UNIT: i128 = 10_000_000;
 
 struct Fixture {
     env: Env,
-    admin: Address,
+    vault_admin: Address,
     vault: CoveredVaultClient<'static>,
     ledger: LedgerClient<'static>,
+    registry: ReporterRegistryClient<'static>,
     token: TokenClient<'static>,
-    admin: Address,
     sac: Address,
     issuer: Address,
     poster: Address,
     user: Address,
     approver: Address,
-    vault_admin: Address,
 }
 
 fn setup() -> Fixture {
@@ -41,9 +36,10 @@ fn setup() -> Fixture {
     env.ledger().set_sequence_number(1_000);
 
     let admin = Address::generate(&env);
+    let vault_admin = Address::generate(&env);
     let registry_id = env.register(ReporterRegistry, (admin.clone(),));
     let registry = ReporterRegistryClient::new(&env, &registry_id);
-    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id));
+    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id.clone()));
     let ledger = LedgerClient::new(&env, &ledger_id);
 
     // The SAC admin is a contract address; the asset's issuer is the G-account
@@ -65,16 +61,7 @@ fn setup() -> Fixture {
     let vault_id = env.register(
         CoveredVault,
         (
-    let vault_admin = Address::generate(&env);
-    let vault_id = env.register(
-        CoveredVault,
-        (
-            admin.clone(),
-    let vault_admin = Address::generate(&env);
-    let vault_id = env.register(
-        CoveredVault,
-        (
-            admin.clone(),
+            vault_admin.clone(),
             ledger_id,
             sac.clone(),
             10_000u32,
@@ -82,12 +69,9 @@ fn setup() -> Fixture {
             Tier::IssuerSigned,
             approver.clone(),
             50 * UNIT,
-            admin.clone(),
-            vault_admin.clone(),
-            admin.clone(),
-            vault_admin.clone(),
         ),
     );
+    registry.set_slash_authority(&vault_id);
     let vault = CoveredVaultClient::new(&env, &vault_id);
 
     let user = Address::generate(&env);
@@ -96,17 +80,16 @@ fn setup() -> Fixture {
 
     Fixture {
         env,
-        admin,
+        vault_admin,
         vault,
         ledger,
+        registry,
         token,
-        admin,
         sac,
         issuer,
         poster,
         user,
         approver,
-        vault_admin,
     }
 }
 
@@ -391,18 +374,18 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
         .address();
     let admin = Address::generate(&env);
     let ledger = env.register(FlakyLedger, ());
-    let vault_admin = Address::generate(&env);
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         CoveredVault,
         (
             admin,
-            Address::generate(&env),
             ledger,
             sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            vault_admin,
+            approver,
+            0i128,
         ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
@@ -512,22 +495,13 @@ fn can_deposit_false_without_any_report() {
 
 // ---- re-entrancy safety (#85) ---------------------------------------------
 
-/// Verifies that `withdraw` uses the checks-effects-interactions (CEI) pattern:
-/// the internal balance is decremented before the token transfer, so a
-/// re-entrant call that enters from inside the SAC callback cannot observe the
-/// pre-withdrawal balance and cannot double-spend.
-///
-/// Because Soroban's host prevents true re-entrant contract calls, this test
-/// demonstrates the CEI property by showing that an equivalent second call
-/// with the original amount fails with `InsufficientBalance` immediately after
-/// the first withdrawal — the balance was already reduced by the first.
 #[test]
 fn withdraw_reentrancy_safe_by_cei() {
     let f = setup();
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
     f.vault.deposit(&f.user, &(100 * UNIT));
 
-    // First withdrawal: succeeds, internal balance goes 100 → 40.
+    // First withdrawal: succeeds, internal balance goes 100 -> 40.
     let remaining = f.vault.withdraw(&f.user, &(60 * UNIT));
     assert_eq!(remaining, 40 * UNIT);
 
@@ -536,7 +510,6 @@ fn withdraw_reentrancy_safe_by_cei() {
     let res = f.vault.try_withdraw(&f.user, &(60 * UNIT));
     assert_eq!(res, Err(Ok(VaultError::InsufficientBalance.into())));
 
-    // Exactly 40 UNIT were returned; no double-spend occurred.
     assert_eq!(f.vault.balance(&f.user), 40 * UNIT);
     assert_eq!(f.token.balance(&f.user), 960 * UNIT);
     assert_eq!(f.token.balance(&f.vault.address), 40 * UNIT);
@@ -582,7 +555,9 @@ fn can_deposit_uses_the_stored_min_tier() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
-    assert_eq!(f.vault.version(), 1);
+    assert_eq!(f.vault.version(), 2);
+}
+
 // ---- simulate_coverage ----------------------------------------------------
 
 #[test]
@@ -635,14 +610,44 @@ fn admin_round_trips() {
 }
 
 #[test]
+fn constructor_rejects_negative_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let approver = Address::generate(&env);
+    let sac = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let ledger = Address::generate(&env);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(
+            CoveredVault,
+            (
+                admin,
+                ledger,
+                sac,
+                10_000u32,
+                0u64,
+                Tier::IssuerSigned,
+                approver,
+                -1i128,
+            ),
+        );
+    }))
+    .is_err();
+    assert!(failed, "constructor must reject a negative threshold");
+    let _ = VaultError::InvalidThreshold;
+}
+
+#[test]
 fn update_thresholds_changes_config() {
     let f = setup();
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
-    // Raise min_bps above 100% → vault closes.
+    // Raise min_bps above 100% -> vault closes.
     f.vault
         .update_thresholds(&f.vault_admin, &10_001u32, &DAY, &Tier::IssuerSigned);
     assert!(!f.vault.can_deposit());
-    // Restore to 100% → vault opens again.
+    // Restore to 100% -> vault opens again.
     f.vault
         .update_thresholds(&f.vault_admin, &10_000u32, &DAY, &Tier::IssuerSigned);
     assert!(f.vault.can_deposit());
@@ -657,6 +662,11 @@ fn update_thresholds_emits_event() {
     let f = setup();
     f.vault
         .update_thresholds(&f.vault_admin, &9_000u32, &(2 * DAY), &Tier::Transcribed);
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let (topics, _) = decode_event(&f.env, events.events().last().unwrap());
+    let expected: Vec<Val> = (Symbol::new(&f.env, "thresholds_updated"),).into_val(&f.env);
+    assert_eq!(topics, expected);
+
     let cfg = f.vault.config();
     assert_eq!(cfg.min_bps, 9_000);
     assert_eq!(cfg.max_age, 2 * DAY);
@@ -669,10 +679,23 @@ fn update_thresholds_tightens_deposit_gate() {
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
     // Currently open (IssuerSigned satisfied).
     assert!(f.vault.can_deposit());
-    // Require AuditorSigned — no such report exists.
+    // Require AuditorSigned - no such report exists.
     f.vault
         .update_thresholds(&f.vault_admin, &10_000u32, &DAY, &Tier::AuditorSigned);
     assert!(!f.vault.can_deposit());
+}
+
+#[test]
+fn update_thresholds_rejects_non_admin() {
+    let f = setup();
+    let stranger = Address::generate(&f.env);
+    assert_eq!(
+        f.vault
+            .try_update_thresholds(&stranger, &9_000u32, &DAY, &Tier::IssuerSigned),
+        Err(Ok(VaultError::Unauthorized.into()))
+    );
+}
+
 #[test]
 fn deposit_propagates_a_paused_ledger() {
     let f = setup();
@@ -681,22 +704,21 @@ fn deposit_propagates_a_paused_ledger() {
 
     // A pause is not an under-backed asset: the ledger's Paused error reaches
     // the depositor unchanged.
-    assert_eq!(
-        f.vault.try_deposit(&f.user, &UNIT),
-        Err(Ok(LedgerError::Paused.into()))
-    );}
-    );
+    let res = f.vault.try_deposit(&f.user, &UNIT);
+    assert_eq!(res, Err(Ok(LedgerError::Paused.into())));
 }
+
+// ---- admin transfer -------------------------------------------------------
 
 #[test]
 fn propose_and_accept_admin_transfers_role_and_emits_events() {
     let f = setup();
-    assert_eq!(f.vault.admin(), f.admin);
+    assert_eq!(f.vault.admin(), f.vault_admin);
     assert_eq!(f.vault.pending_admin(), None);
 
     let next_admin = Address::generate(&f.env);
     f.vault.propose_admin(&next_admin);
-    assert_eq!(f.env.auths()[0].0, f.admin);
+    assert_eq!(f.env.auths()[0].0, f.vault_admin);
 
     let events = f.env.events().all().filter_by_contract(&f.vault.address);
     let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
@@ -710,7 +732,7 @@ fn propose_and_accept_admin_transfers_role_and_emits_events() {
         .unwrap()
         .is_empty());
     assert_eq!(f.vault.pending_admin(), Some(next_admin.clone()));
-    assert_eq!(f.vault.admin(), f.admin);
+    assert_eq!(f.vault.admin(), f.vault_admin);
 
     f.vault.accept_admin();
     assert_eq!(f.env.auths()[0].0, next_admin);
@@ -719,7 +741,7 @@ fn propose_and_accept_admin_transfers_role_and_emits_events() {
     let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
     let expected_topics: Vec<Val> = (
         Symbol::new(&f.env, "vault_admin_transferred"),
-        f.admin.clone(),
+        f.vault_admin.clone(),
         next_admin.clone(),
     )
         .into_val(&f.env);
@@ -736,6 +758,9 @@ fn accept_admin_without_proposal_fails() {
     let f = setup();
     let res = f.vault.try_accept_admin();
     assert_eq!(res, Err(Ok(VaultError::NoPendingAdmin.into())));
+}
+
+#[test]
 fn propose_and_accept_vault_admin_transfers_the_role() {
     let f = setup();
     let new_admin = Address::generate(&f.env);
@@ -756,7 +781,7 @@ fn only_current_admin_can_propose_vault_admin() {
 
     let auths = f.env.auths();
     assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, f.admin);
+    assert_eq!(auths[0].0, f.vault_admin);
 }
 
 #[test]
@@ -793,52 +818,136 @@ fn accept_vault_admin_without_a_pending_proposal_fails() {
     );
 }
 
-#[test]
-fn propose_and_accept_admin_transfers_role_and_emits_events() {
-    let f = setup();
-    assert_eq!(f.vault.admin(), f.admin);
-    assert_eq!(f.vault.pending_admin(), None);
+// ---- slashing (#242) ------------------------------------------------------
 
-    let next_admin = Address::generate(&f.env);
-    f.vault.propose_admin(&next_admin);
-    assert_eq!(f.env.auths()[0].0, f.admin);
+fn register_reporter_with_stake(f: &Fixture, reporter: &Address, stake: i128) {
+    f.registry.set_reporter(
+        reporter,
+        &Role::Auditor,
+        &String::from_str(&f.env, "auditor"),
+    );
+    if stake > 0 {
+        f.registry.top_up_stake(reporter, &stake);
+    }
+}
 
-    let events = f.env.events().all().filter_by_contract(&f.vault.address);
-    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
-    let expected_topics: Vec<Val> = (
-        Symbol::new(&f.env, "vault_admin_proposed"),
-        next_admin.clone(),
-    )
-        .into_val(&f.env);
-    assert_eq!(topics, expected_topics);
-    assert!(Map::<Symbol, Val>::try_from_val(&f.env, &data)
-        .unwrap()
-        .is_empty());
-    assert_eq!(f.vault.pending_admin(), Some(next_admin.clone()));
-    assert_eq!(f.vault.admin(), f.admin);
-
-    f.vault.accept_admin();
-    assert_eq!(f.env.auths()[0].0, next_admin);
-
-    let events = f.env.events().all().filter_by_contract(&f.vault.address);
-    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
-    let expected_topics: Vec<Val> = (
-        Symbol::new(&f.env, "vault_admin_transferred"),
-        f.admin.clone(),
-        next_admin.clone(),
-    )
-        .into_val(&f.env);
-    assert_eq!(topics, expected_topics);
-    assert!(Map::<Symbol, Val>::try_from_val(&f.env, &data)
-        .unwrap()
-        .is_empty());
-    assert_eq!(f.vault.admin(), next_admin);
-    assert_eq!(f.vault.pending_admin(), None);
+fn confirm_dispute(f: &Fixture, report_id: &BytesN<32>) {
+    let watcher = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &String::from_str(&f.env, "watcher"),
+    );
+    f.registry.dispute_report(&watcher, report_id);
+    assert!(f.registry.dispute_confirmed(report_id));
 }
 
 #[test]
-fn accept_admin_without_proposal_fails() {
+fn slash_reporter_reduces_stake_and_emits_event() {
     let f = setup();
-    let res = f.vault.try_accept_admin();
-    assert_eq!(res, Err(Ok(VaultError::NoPendingAdmin.into())));
+    let reporter = Address::generate(&f.env);
+    register_reporter_with_stake(&f, &reporter, 1_000);
+    let report_id = BytesN::from_array(&f.env, &[7; 32]);
+    confirm_dispute(&f, &report_id);
+
+    f.vault.set_slash_config(&2_500);
+    assert_eq!(f.vault.get_slash_bps(), 2_500);
+
+    let remaining = f.vault.slash_reporter(&reporter, &report_id);
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
+    let expected_topics: Vec<Val> = (
+        Symbol::new(&f.env, "reporter_slashed"),
+        reporter.clone(),
+        report_id.clone(),
+    )
+        .into_val(&f.env);
+    assert_eq!(topics, expected_topics);
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    let amount =
+        i128::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "amount")).unwrap()).unwrap();
+    let left = i128::try_from_val(
+        &f.env,
+        &data.get(Symbol::new(&f.env, "remaining_stake")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(amount, 250);
+    assert_eq!(left, 750);
+    assert_eq!(remaining, 750);
+    assert_eq!(f.registry.stake_of(&reporter), 750);
+
+    // The same report cannot be slashed twice.
+    assert_eq!(
+        f.vault.try_slash_reporter(&reporter, &report_id),
+        Err(Ok(VaultError::AlreadySlashed.into()))
+    );
+}
+
+#[test]
+fn slash_requires_a_valid_config() {
+    let f = setup();
+    let reporter = Address::generate(&f.env);
+    register_reporter_with_stake(&f, &reporter, 1_000);
+    let report_id = BytesN::from_array(&f.env, &[8; 32]);
+    confirm_dispute(&f, &report_id);
+
+    // Unset config.
+    assert_eq!(
+        f.vault.try_slash_reporter(&reporter, &report_id),
+        Err(Ok(VaultError::InvalidSlashConfig.into()))
+    );
+    // Out-of-range configs.
+    assert_eq!(
+        f.vault.try_set_slash_config(&0),
+        Err(Ok(VaultError::InvalidSlashConfig.into()))
+    );
+    assert_eq!(
+        f.vault.try_set_slash_config(&10_001),
+        Err(Ok(VaultError::InvalidSlashConfig.into()))
+    );
+}
+
+#[test]
+fn slash_requires_a_confirmed_dispute() {
+    let f = setup();
+    let reporter = Address::generate(&f.env);
+    register_reporter_with_stake(&f, &reporter, 1_000);
+    f.vault.set_slash_config(&1_000);
+    let report_id = BytesN::from_array(&f.env, &[9; 32]);
+
+    // No dispute exists.
+    assert_eq!(
+        f.vault.try_slash_reporter(&reporter, &report_id),
+        Err(Ok(VaultError::DisputeNotConfirmed.into()))
+    );
+
+    // A dispute below quorum is still held, not confirmed.
+    f.registry.set_dispute_quorum(&2);
+    let watcher = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &String::from_str(&f.env, "watcher"),
+    );
+    f.registry.dispute_report(&watcher, &report_id);
+    assert_eq!(
+        f.vault.try_slash_reporter(&reporter, &report_id),
+        Err(Ok(VaultError::DisputeNotConfirmed.into()))
+    );
+}
+
+#[test]
+fn slash_rejects_zero_amounts() {
+    let f = setup();
+    let reporter = Address::generate(&f.env);
+    register_reporter_with_stake(&f, &reporter, 1);
+    let report_id = BytesN::from_array(&f.env, &[10; 32]);
+    confirm_dispute(&f, &report_id);
+    f.vault.set_slash_config(&100);
+
+    // 1% of 1 rounds down to zero.
+    assert_eq!(
+        f.vault.try_slash_reporter(&reporter, &report_id),
+        Err(Ok(VaultError::InvalidSlashAmount.into()))
+    );
 }

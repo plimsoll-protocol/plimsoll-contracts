@@ -282,7 +282,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let f = setup();
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
     let sequence = f.env.ledger().sequence();
@@ -330,6 +330,15 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger.freeze_asset(&f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.unfreeze_asset(&f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.set_asset_coverage_window(&f.sac, &3_600);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.clear_asset_coverage_window(&f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+
     f.ledger.pause();
     events.extend(take(&f.env, &f.ledger_id));
 
@@ -368,6 +377,10 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     for expected in [
         "asset_listed",
         "asset_delisted",
+        "asset_frozen",
+        "asset_unfrozen",
+        "asset_coverage_window_set",
+        "asset_coverage_window_cleared",
         "supply_posted",
         "reserve_posted",
         "native_supply_enabled",
@@ -393,7 +406,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
 #[test]
 fn covered_vault_event_schema_matches_the_snapshot() {
     let f = setup();
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
 
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
@@ -413,17 +426,18 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     );
 
     let vault_admin = Address::generate(&f.env);
+    let approver = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
-            vault_admin,
-            Address::generate(&f.env),
+            vault_admin.clone(),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            vault_admin,
+            approver,
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
@@ -440,11 +454,30 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.execute_withdraw(&user);
     events.extend(take(&f.env, &vault_id));
 
-    let next_vault_admin = Address::generate(&f.env);
-    vault.propose_admin(&next_vault_admin);
+    vault.update_thresholds(&vault_admin, &9_000u32, &DAY, &Tier::IssuerSigned);
     events.extend(take(&f.env, &vault_id));
 
-    vault.accept_admin();
+    // Slashing events: confirm a dispute in the registry, then slash.
+    let registry = ReporterRegistryClient::new(&f.env, &f.registry_id);
+    registry.set_slash_authority(&vault_id);
+    let reporter = Address::generate(&f.env);
+    registry.set_reporter(
+        &reporter,
+        &Role::Auditor,
+        &soroban_sdk::String::from_str(&f.env, "slashed auditor"),
+    );
+    registry.top_up_stake(&reporter, &1_000);
+    let watcher = Address::generate(&f.env);
+    registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &soroban_sdk::String::from_str(&f.env, "watcher"),
+    );
+    let report_id = BytesN::from_array(&f.env, &[9; 32]);
+    registry.dispute_report(&watcher, &report_id);
+    vault.set_slash_config(&2_500);
+    events.extend(take(&f.env, &vault_id));
+    vault.slash_reporter(&reporter, &report_id);
     events.extend(take(&f.env, &vault_id));
 
     let next_vault_admin = Address::generate(&f.env);
@@ -457,11 +490,14 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "deposited",
+        "withdrawal_queued",
         "withdrawn",
+        "thresholds_updated",
+        "slash_config_set",
+        "reporter_slashed",
         "vault_admin_proposed",
         "vault_admin_transferred",
     ] {
-    for expected in ["deposited", "withdrawal_queued", "withdrawn"] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"

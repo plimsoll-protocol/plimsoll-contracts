@@ -81,6 +81,40 @@
       }
     },
     {
+      "name": "asset_frozen",
+      "topics": [
+        "asset_frozen",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "asset_unfrozen",
+      "topics": [
+        "asset_unfrozen",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "asset_coverage_window_set",
+      "topics": [
+        "asset_coverage_window_set",
+        "<contract>"
+      ],
+      "data": {
+        "max_age_secs": 3600
+      }
+    },
+    {
+      "name": "asset_coverage_window_cleared",
+      "topics": [
+        "asset_coverage_window_cleared",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
       "name": "paused",
       "topics": [
         "paused"

@@ -158,6 +158,44 @@ The reporter must be the one who posted that report. Events retain the
 retracted report's identity and effective date for off-chain history; the next
 qualifying report, if any, becomes eligible for coverage.
 
+### `asset_frozen`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_frozen` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+
+No data map. Raised by `freeze_asset` after new posts for the asset are halted.
+
+### `asset_unfrozen`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_unfrozen` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+
+No data map. Raised by `unfreeze_asset` after posting is restored.
+
+### `asset_coverage_window_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_coverage_window_set` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `max_age_secs` | `u64` |
+
+Raised by `set_asset_coverage_window` after storing the per-asset override.
+
+### `asset_coverage_window_cleared`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_coverage_window_cleared` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+
+No data map. Raised by `clear_asset_coverage_window` after restoring the global
+`max_age`.
+
 ### `admin_transferred`
 
 | | Name | Type |
@@ -521,6 +559,63 @@ new admin address.
 | topic 2 | `new_admin` | `Address` |
 
 No data map. Raised by `accept_admin` when the proposed admin accepts the role.
+
+### `reporter_suspended`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_suspended` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+| data | `until` | `u64` |
+
+Raised by `suspend_reporter` after the suspension timestamp is stored. `until`
+is the Unix timestamp, in seconds, at which the suspension ends.
+
+### `reporter_unsuspended`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_unsuspended` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+
+No data map. Raised by `unsuspend_reporter` when an existing suspension is
+removed before its expiry.
+
+### `thresholds_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `thresholds_updated` | `Symbol` |
+| data | `old_min_bps` | `u32` |
+| data | `old_max_age` | `u64` |
+| data | `old_min_tier` | `Tier` |
+| data | `new_min_bps` | `u32` |
+| data | `new_max_age` | `u64` |
+| data | `new_min_tier` | `Tier` |
+
+Raised by `update_thresholds` after the stored config is replaced atomically.
+
+### `slash_config_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `slash_config_set` | `Symbol` |
+| data | `slash_bps` | `u32` |
+
+Raised by `set_slash_config` after storing the slash fraction.
+
+### `reporter_slashed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_slashed` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+| topic 2 | `report_id` | `BytesN<32>` |
+| data | `amount` | `i128` |
+| data | `remaining_stake` | `i128` |
+
+Raised by `slash_reporter` after the registry stake is reduced for a confirmed
+dispute.
 
 ## Reading these events
 

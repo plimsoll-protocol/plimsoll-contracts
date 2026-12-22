@@ -35,6 +35,41 @@
       }
     },
     {
+      "name": "thresholds_updated",
+      "topics": [
+        "thresholds_updated"
+      ],
+      "data": {
+        "new_max_age": 86400,
+        "new_min_bps": 9000,
+        "new_min_tier": 2,
+        "old_max_age": 86400,
+        "old_min_bps": 10000,
+        "old_min_tier": 2
+      }
+    },
+    {
+      "name": "slash_config_set",
+      "topics": [
+        "slash_config_set"
+      ],
+      "data": {
+        "slash_bps": 2500
+      }
+    },
+    {
+      "name": "reporter_slashed",
+      "topics": [
+        "reporter_slashed",
+        "<account>",
+        "<bytes32>"
+      ],
+      "data": {
+        "amount": 250,
+        "remaining_stake": 750
+      }
+    },
+    {
       "name": "vault_admin_proposed",
       "topics": [
         "vault_admin_proposed",

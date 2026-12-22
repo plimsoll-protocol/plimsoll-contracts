@@ -1064,13 +1064,11 @@ therefore cannot learn about a coverage drop from a refused deposit, only from
 the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
-`InsufficientBalance = 3`, `InvalidThreshold = 4`. Causes and remedies, and the
+`InsufficientBalance = 3`, `InvalidThreshold = 4`, `NoPendingWithdrawal = 5`,
+`WithdrawalDelayNotElapsed = 6`, `NoPendingAdmin = 7`, `InvalidDelay = 8`,
+`Unauthorized = 9`, `InvalidSlashConfig = 10`, `DisputeNotConfirmed = 11`,
+`InvalidSlashAmount = 12`, `AlreadySlashed = 13`. Causes and remedies, and the
 asset-contract errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
-`InsufficientBalance = 3`, `NoPendingAdmin = 4`. Causes and remedies, and the asset-contract errors a
-vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
-`InsufficientBalance = 3`, `InvalidDelay = 4`, `NoPendingWithdrawal = 5`,
-`WithdrawalDelayNotElapsed = 6`. Causes and remedies, and the asset-contract
-errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 
 ## User flow → function map
 
@@ -1092,6 +1090,78 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 | Lending pool refuses an under-backed asset | `coverage-ledger.is_covered` (see `covered-vault`) |
 | Front end shows whether the vault is taking deposits | `covered-vault.can_deposit` |
 | Keeper restates reserves after the vault reports a coverage drop | `covered-vault.deposit` (emits `coverage_dropped`) |
+
+### Reporter suspension (issue #239)
+
+An admin can temporarily lock a registered reporter without revoking them.
+The reporter stays in the registry, keeps their role, name, metadata and stake,
+and remains in the reporter index. While a suspension is active:
+
+- `role_of(reporter)` returns `None`, so `coverage-ledger` refuses new posts.
+- `is_reporter_active(reporter)` returns `false`.
+- `is_reporter_suspended(reporter)` returns `true` and
+  `suspension_until(reporter)` returns the expiry timestamp.
+
+The suspension is stored under `Suspension(Address)` (persistent, TTL extended
+on write and active reads) as a Unix timestamp. It ends automatically when the
+ledger timestamp reaches that value; an admin can also lift it early with
+`unsuspend_reporter`. Revoking the reporter removes the suspension entry too.
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `suspend_reporter(reporter: Address, duration_secs: u64)` | admin | `()` | `ReporterNotFound`, `InvalidSuspensionDuration` (zero) | `reporter_suspended {reporter} until` |
+| `unsuspend_reporter(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_unsuspended {reporter}` (when a suspension was removed) |
+| `is_reporter_suspended(reporter: Address)` | — | `bool` | — | — |
+| `suspension_until(reporter: Address)` | — | `Option<u64>` | — | — |
+
+`InvalidSuspensionDuration = 19`.
+
+### Asset freeze (issue #240)
+
+An admin can halt new supply and reserve posts for one listed asset without
+delisting it. Existing reports remain readable, and coverage queries keep
+answering from the stored figures.
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `freeze_asset(sac: Address)` | admin | `()` | `AssetNotListed` | `asset_frozen {sac}` |
+| `unfreeze_asset(sac: Address)` | admin | `()` | `AssetNotListed` | `asset_unfrozen {sac}` |
+| `is_asset_frozen(sac: Address)` | — | `bool` | — | — |
+
+`AssetFrozen = 26`. `post_supply` and `post_reserve` fail with `AssetFrozen`
+while the asset is frozen. Delisting an asset removes its freeze entry.
+
+### Per-asset coverage window (issue #241)
+
+An admin can override the caller-supplied `max_age` for one listed asset.
+The override applies to `coverage_status`, `is_covered`, `is_covered_at` and
+`coverage_bps` until it is cleared.
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_asset_coverage_window(sac: Address, max_age_secs: u64)` | admin | `()` | `AssetNotListed`, `InvalidCoverageWindow` (zero) | `asset_coverage_window_set {sac} max_age_secs` |
+| `clear_asset_coverage_window(sac: Address)` | admin | `()` | `AssetNotListed` | `asset_coverage_window_cleared {sac}` |
+| `asset_coverage_window(sac: Address)` | — | `Option<u64>` | — | — |
+
+`InvalidCoverageWindow = 27`.
+
+### Vault slashing (issue #242)
+
+A confirmed dispute in the registry can penalise the reporter's tracked stake.
+The registry's admin names the vault as its slash authority with
+`set_slash_authority`. The vault admin sets a slash fraction between 1 and
+10,000 basis points, then calls `slash_reporter` for a reporter and a report
+id whose registry dispute reached the rejection quorum. The vault calls
+`registry.slash_stake` and records the report id so it cannot be slashed twice.
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_slash_config(slash_bps: u32)` | vault admin | `()` | `InvalidSlashConfig` | `slash_config_set slash_bps` |
+| `get_slash_bps()` | — | `u32` | — | — |
+| `slash_reporter(reporter: Address, report_id: BytesN<32>)` | vault admin | `i128` remaining stake | `InvalidSlashConfig`, `AlreadySlashed`, `DisputeNotConfirmed`, `InvalidSlashAmount` | `reporter_slashed {reporter, report_id} amount, remaining_stake` |
+
+The registry appends `NotSlashAuthority = 20` and exposes `slash_authority() ->
+Option<Address>` and `dispute_confirmed(report_id) -> bool`.
 
 ## Out of scope for v0.1
 
