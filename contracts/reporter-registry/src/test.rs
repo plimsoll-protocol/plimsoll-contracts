@@ -211,3 +211,59 @@ fn error_paths() {
         RegistryError::TooManyTags,
     ];
 }
+
+#[test]
+fn remaining_view_and_admin_paths() {
+    let (env, admin, client) = setup();
+    assert_eq!(client.admin(), admin);
+    assert_eq!(client.version(), VERSION);
+    let reporter = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "a"));
+    assert_eq!(client.reporter_count(), 1);
+    assert_eq!(client.reporters(&0, &1).len(), 1);
+    assert_eq!(client.reporters(&1, &1).len(), 0);
+    let asset = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    client.set_stake_requirement(&asset, &10);
+    assert_eq!(client.min_stake_stroops(), 10);
+    assert!(!client.has_minimum_stake(&reporter));
+    client.set_ledger(&asset);
+    assert_eq!(client.ledger(), Some(asset.clone()));
+    client.record_report_outcome(&asset, &reporter, &true);
+    assert_eq!(client.get_reporter_score(&reporter), 1);
+    client.update_reporter_uri(
+        &reporter,
+        &String::from_str(&env, "https://example.org/reporter"),
+    );
+    assert!(client
+        .get_reporter_metadata(&reporter)
+        .unwrap()
+        .website_uri
+        .is_some());
+    assert_eq!(
+        client.try_update_reporter_uri(&reporter, &String::from_str(&env, "")),
+        Err(Ok(RegistryError::InvalidMetadata.into()))
+    );
+    client.set_max_reporters(&5);
+    assert_eq!(client.max_reporters(), 5);
+    assert_eq!(client.dispute_quorum(), 1);
+    client.set_dispute_quorum(&2);
+    assert_eq!(client.dispute_quorum(), 2);
+    let report_id = BytesN::from_array(&env, &[3u8; 32]);
+    let watcher = Address::generate(&env);
+    client.dispute_report(&watcher, &report_id);
+    assert!(client.get_dispute(&report_id).is_some());
+    let second = Address::generate(&env);
+    client.set_reporter(&second, &Role::Auditor, &String::from_str(&env, "b"));
+    let removed = Vec::from_array(&env, [reporter, second.clone()]);
+    client.batch_deregister(&removed);
+    assert_eq!(client.reporter_count(), 0);
+    client.assign_role(&second, &RegistryRole::Observer);
+    assert_eq!(client.access_tier(&second), Some(RegistryRole::Observer));
+    client.revoke_role(&second);
+    assert_eq!(client.access_tier(&second), None);
+    let next_admin = Address::generate(&env);
+    client.transfer_admin(&next_admin);
+    assert_eq!(client.admin(), next_admin);
+}

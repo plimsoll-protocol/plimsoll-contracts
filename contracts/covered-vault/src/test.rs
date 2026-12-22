@@ -159,3 +159,33 @@ fn delayed_withdrawal_and_admin_flow() {
     assert!(f.approver != f.user);
     let _ = VaultError::InvalidThreshold;
 }
+
+#[test]
+fn remaining_admin_queue_and_view_paths() {
+    let f = setup();
+    assert_eq!(f.vault.version(), 1);
+    f.vault.set_withdrawal_delay(&10);
+    let unlock = f.env.ledger().sequence() + 5;
+    f.vault.add_withdrawal_request(&f.user, &UNIT, &unlock);
+    let queue = f.vault.get_withdrawal_queue(&None, &10);
+    assert_eq!(queue.len(), 1);
+    let _ = f.vault.get_withdrawal_queue(&Some(1), &10);
+    let next_admin = Address::generate(&f.env);
+    f.vault.propose_vault_admin(&next_admin);
+    assert_eq!(f.vault.pending_vault_admin(), Some(next_admin.clone()));
+    f.vault.accept_vault_admin();
+    assert_eq!(f.vault.admin(), next_admin);
+    assert_eq!(
+        f.vault.try_accept_vault_admin(),
+        Err(Ok(VaultError::NoPendingAdmin.into()))
+    );
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &0),
+        Err(Ok(VaultError::InvalidAmount.into()))
+    );
+    assert_eq!(
+        f.vault.try_request_withdraw(&f.user, &0),
+        Err(Ok(VaultError::InvalidAmount.into()))
+    );
+    f.vault.simulate_coverage(&(10 * UNIT));
+}

@@ -6,12 +6,12 @@
       "memory_bytes": 134000
     },
     "post_supply": {
-      "cpu_instructions": 230000,
-      "memory_bytes": 116000
+      "cpu_instructions": 300000,
+      "memory_bytes": 130000
     },
     "post_reserve": {
-      "cpu_instructions": 372000,
-      "memory_bytes": 179000
+      "cpu_instructions": 1200000,
+      "memory_bytes": 210000
     }
   }
 }
