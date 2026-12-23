@@ -113,6 +113,18 @@ pub struct ReporterEntry {
     pub name: String,
 }
 
+/// One report in a coverage-ledger `batch_post_report` call: the arguments
+/// `post_reserve` takes for one asset.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportPost {
+    pub sac: Address,
+    pub amount: i128,
+    pub as_of: u64,
+    pub doc_hash: BytesN<32>,
+    pub doc_uri: String,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetRecord {
@@ -284,6 +296,9 @@ pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
 pub trait RegistryInterface {
     fn role_of(env: Env, reporter: Address) -> Option<Role>;
     fn has_minimum_stake(env: Env, reporter: Address) -> bool;
+    /// Whether a newly registered reporter is still inside its probation
+    /// period and may not post reserve reports yet.
+    fn is_on_probation(env: Env, reporter: Address) -> bool;
     /// The registry-level cap on how many reporters one asset may hold.
     fn max_reporters(env: Env) -> u32;
     fn record_report_outcome(env: Env, ledger: Address, reporter: Address, accepted: bool);

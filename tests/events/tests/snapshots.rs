@@ -19,7 +19,7 @@ extern crate std;
 
 use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
 use covered_vault::{CoveredVault, CoveredVaultClient};
-use plimsoll_types::{Role, Tier};
+use plimsoll_types::{ReportPost, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
@@ -305,13 +305,30 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.post_reserve(
+    f.ledger.batch_post_report(
+        &f.auditor,
+        &soroban_sdk::vec![
+            &f.env,
+            ReportPost {
+                sac: f.sac.clone(),
+                amount: 990 * UNIT,
+                as_of: T0,
+                doc_hash: BytesN::from_array(&f.env, &[3; 32]),
+                doc_uri: soroban_sdk::String::from_str(
+                    &f.env,
+                    "https://auditor.example/report.pdf",
+                ),
+            },
+        ],
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.amend_report(
         &f.auditor,
         &f.sac,
-        &(990 * UNIT),
-        &T0,
-        &BytesN::from_array(&f.env, &[3; 32]),
-        &soroban_sdk::String::from_str(&f.env, "https://auditor.example/report.pdf"),
+        &(985 * UNIT),
+        &BytesN::from_array(&f.env, &[5; 32]),
+        &soroban_sdk::String::from_str(&f.env, "https://auditor.example/amended.pdf"),
     );
     events.extend(take(&f.env, &f.ledger_id));
 
@@ -359,6 +376,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_delisted",
         "supply_posted",
         "reserve_posted",
+        "reserve_amended",
         "native_supply_enabled",
         "paused",
         "unpaused",

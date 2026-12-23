@@ -59,6 +59,9 @@ pub(crate) enum DataKey {
     Reporters,
     Tags(Address),
     Category(Symbol),
+    /// Seconds a newly registered reporter is on probation. Absent means 0
+    /// (probation disabled).
+    ProbationPeriod,
 }
 
 #[contracttype]
@@ -213,6 +216,12 @@ pub struct AdminTransferred {
 pub struct MaxReportersSet {
     #[topic]
     pub max: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProbationPeriodSet {
+    pub period_secs: u64,
 }
 
 #[contractevent]
@@ -408,6 +417,15 @@ pub(crate) fn configured_max_reporters(env: &Env) -> u32 {
         .instance()
         .get(&DataKey::MaxReporters)
         .unwrap_or(DEFAULT_MAX_REPORTERS_PER_ASSET)
+}
+
+/// Seconds a newly registered reporter must wait before posting reserve
+/// reports. Absent means 0: probation is off until an admin enables it.
+pub(crate) fn configured_probation_period(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ProbationPeriod)
+        .unwrap_or(0)
 }
 
 fn require_registered(env: &Env, reporter: &Address) {
@@ -860,6 +878,17 @@ impl ReporterRegistry {
         env.storage().instance().set(&DataKey::MaxReporters, &max);
         bump_instance(&env);
         MaxReportersSet { max }.publish(&env);
+    }
+
+    /// Set the probation window (seconds) for newly registered reporters.
+    /// Zero disables probation.
+    pub fn set_probation_period(env: Env, period_secs: u64) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ProbationPeriod, &period_secs);
+        bump_instance(&env);
+        ProbationPeriodSet { period_secs }.publish(&env);
     }
 
     pub fn transfer_admin(env: Env, new_admin: Address) {

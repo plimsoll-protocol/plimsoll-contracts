@@ -211,3 +211,42 @@ fn error_paths() {
         RegistryError::TooManyTags,
     ];
 }
+
+#[test]
+fn probation_period_limits_new_reporters() {
+    let (env, _admin, client) = setup();
+    assert_eq!(client.probation_period(), 0);
+    let reporter = Address::generate(&env);
+    client.set_reporter(
+        &reporter,
+        &Role::Auditor,
+        &String::from_str(&env, "new audit"),
+    );
+    // Disabled until the admin enables a period.
+    assert!(!client.is_on_probation(&reporter));
+
+    client.set_probation_period(&3_600);
+    assert_eq!(client.probation_period(), 3_600);
+    assert!(client.is_on_probation(&reporter));
+    env.ledger().set_timestamp(T0 + 3_599);
+    assert!(client.is_on_probation(&reporter));
+    env.ledger().set_timestamp(T0 + 3_600);
+    assert!(!client.is_on_probation(&reporter));
+
+    // An unknown address is never on probation.
+    let unknown = Address::generate(&env);
+    assert!(!client.is_on_probation(&unknown));
+
+    // A re-added reporter gets a fresh added_at, so probation starts again.
+    client.revoke(&reporter);
+    client.set_reporter(
+        &reporter,
+        &Role::Auditor,
+        &String::from_str(&env, "new audit"),
+    );
+    assert!(client.is_on_probation(&reporter));
+
+    // Zero disables the window.
+    client.set_probation_period(&0);
+    assert!(!client.is_on_probation(&reporter));
+}

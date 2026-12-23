@@ -8,7 +8,7 @@
 
 use plimsoll_types::{
     coverage_bps as compute_bps, Coverage, CoverageSnapshot, PendingUpgrade, RegistryClient,
-    ReserveReport, Role, SupplySnapshot, SupplyTokenClient, Tier, DAY_IN_LEDGERS,
+    ReportPost, ReserveReport, Role, SupplySnapshot, SupplyTokenClient, Tier, DAY_IN_LEDGERS,
     INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
     PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
 };
@@ -49,6 +49,8 @@ pub const MAX_RECENT_REPORTS: u32 = 50;
 pub const DEFAULT_DISPUTE_HOLD_LEDGERS: u32 = DAY_IN_LEDGERS;
 /// Shortest `doc_uri` accepted until an admin sets `MinDocUriLen`.
 pub const DEFAULT_MIN_DOC_URI_LEN: u32 = 10;
+/// Seconds after posting during which a reporter may amend their own report.
+pub const REPORT_AMENDMENT_WINDOW_SECS: u64 = 3_600;
 
 /// A single entry in the cross-asset recent-reports index.
 #[contracttype]
@@ -116,6 +118,9 @@ pub(crate) enum DataKey {
     ReportPostedLedger(Address, Tier, Address),
     /// Shortest `doc_uri` `post_reserve` accepts.
     MinDocUriLen,
+    /// The `as_of` values of every active dispute for one asset, so delisting
+    /// can remove each `Dispute(sac, as_of)` entry.
+    AssetDisputes(Address),
 }
 
 #[contracterror]
@@ -149,6 +154,10 @@ pub enum LedgerError {
     NotAWatcher = 23,
     AlreadyDisputed = 24,
     DisputeNotFound = 25,
+    NoReportToAmend = 26,
+    AmendmentWindowExpired = 27,
+    EmptyBatch = 28,
+    ReporterOnProbation = 29,
 }
 
 /// One place where validation failures become ledger errors.
@@ -206,6 +215,21 @@ pub struct ReservePosted {
     #[topic]
     pub tier: Tier,
     pub amount: i128,
+    pub as_of: u64,
+    pub reporter: Address,
+    pub doc_hash: BytesN<32>,
+    pub doc_uri: String,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveAmended {
+    #[topic]
+    pub sac: Address,
+    #[topic]
+    pub tier: Tier,
+    pub amount: i128,
+    pub previous_amount: i128,
     pub as_of: u64,
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
@@ -773,6 +797,72 @@ fn push_recent_report(env: &Env, entry: RecentReport) {
     write_persistent(env, &key, &updated);
 }
 
+/// Replace any entry in the recent-reports ring that holds the previous
+/// version of `amended`, so the cross-asset feed shows the corrected figure.
+fn replace_recent_report(env: &Env, sac: &Address, amended: &ReserveReport) {
+    let key = DataKey::RecentReports;
+    let existing: Vec<RecentReport> = match read_persistent(env, &key) {
+        Some(existing) => existing,
+        None => return,
+    };
+    let mut updated = Vec::new(env);
+    for item in existing.iter() {
+        if &item.sac == sac
+            && item.report.reporter == amended.reporter
+            && item.report.tier == amended.tier
+            && item.report.as_of == amended.as_of
+        {
+            updated.push_back(RecentReport {
+                sac: item.sac.clone(),
+                report: amended.clone(),
+            });
+        } else {
+            updated.push_back(item);
+        }
+    }
+    write_persistent(env, &key, &updated);
+}
+
+/// Record `as_of` in the asset's dispute index so `batch_delist` can remove
+/// every `Dispute(sac, as_of)` entry without enumerating storage.
+fn index_dispute(env: &Env, sac: &Address, as_of: u64) {
+    let key = DataKey::AssetDisputes(sac.clone());
+    let mut list: Vec<u64> = read_persistent(env, &key).unwrap_or_else(|| Vec::new(env));
+    if !list.contains(as_of) {
+        list.push_back(as_of);
+        write_persistent(env, &key, &list);
+    }
+}
+
+fn unindex_dispute(env: &Env, sac: &Address, as_of: u64) {
+    let key = DataKey::AssetDisputes(sac.clone());
+    let mut list = match read_persistent::<Vec<u64>>(env, &key) {
+        Some(list) => list,
+        None => return,
+    };
+    if let Some(position) = list.first_index_of(as_of) {
+        list.remove(position);
+    }
+    if list.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        write_persistent(env, &key, &list);
+    }
+}
+
+/// Probationary reporters may not post reserve reports until the registry's
+/// probation period has elapsed. Issuer-signed reports are exempt because the
+/// issuer is not a registry reporter.
+fn ensure_not_on_probation(env: &Env, reporter: &Address, tier: Tier) -> Result<(), LedgerError> {
+    if tier == Tier::IssuerSigned {
+        return Ok(());
+    }
+    if RegistryClient::new(env, &registry(env)).is_on_probation(reporter) {
+        return Err(LedgerError::ReporterOnProbation);
+    }
+    Ok(())
+}
+
 pub(crate) fn history_push(env: &Env, sac: &Address, snapshot: CoverageSnapshot) {
     let head_key = DataKey::HistoryHead(sac.clone());
     let count_key = DataKey::HistoryCount(sac.clone());
@@ -817,6 +907,7 @@ fn validate_post_reserve(
         None => return Err(LedgerError::AssetNotListed),
     };
     let tier = resolve_tier(env, &asset, reporter)?;
+    ensure_not_on_probation(env, reporter, tier)?;
     validate_non_negative_amount(amount).map_err(ledger_error)?;
     validate_doc_uri(doc_uri, 0).map_err(ledger_error)?;
     if doc_uri.len() < configured_min_doc_uri_len(env) {
@@ -868,6 +959,130 @@ fn validate_post_reserve(
         }
     }
     Ok(tier)
+}
+
+fn post_reserve_inner(
+    env: &Env,
+    reporter: &Address,
+    sac: Address,
+    amount: i128,
+    as_of: u64,
+    doc_hash: BytesN<32>,
+    doc_uri: String,
+) -> Tier {
+    require_not_paused(env);
+    let asset = require_listed(env, &sac);
+    let tier = match resolve_tier(env, &asset, reporter) {
+        Ok(tier) => tier,
+        Err(error) => panic_with_error!(env, error),
+    };
+    match ensure_not_on_probation(env, reporter, tier) {
+        Ok(()) => {}
+        Err(error) => panic_with_error!(env, error),
+    }
+    check(
+        env,
+        validate_non_negative_amount(amount)
+            .and_then(|_| validate_doc_uri(&doc_uri, configured_min_doc_uri_len(env))),
+    );
+    check(env, validate_timestamp(as_of, env.ledger().timestamp()));
+    if amount != 0 {
+        if let Some(supply) = peek::<SupplySnapshot>(env, &DataKey::Supply(sac.clone())) {
+            if supply.amount > 0 {
+                let bps = compute_bps(amount, supply.amount);
+                if !(MIN_PLAUSIBLE_BPS..=MAX_PLAUSIBLE_BPS).contains(&bps) {
+                    panic_with_error!(env, LedgerError::ImplausibleAmount);
+                }
+            }
+        }
+    }
+    migrate_legacy(env, &sac, tier);
+    let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
+    let mut index = reporters(env, &sac, tier);
+    if let Some(previous) = peek::<ReserveReport>(env, &key) {
+        if as_of <= previous.as_of {
+            panic_with_error!(env, LedgerError::StaleReport);
+        }
+    }
+    if !index.contains(reporter) {
+        let registry_client = RegistryClient::new(env, &registry(env));
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            index = reclaim_slots(env, &registry_client, &sac, tier, &index);
+        }
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            panic_with_error!(env, LedgerError::TooManyReporters);
+        }
+        let mut asset_reps = asset_reporters(env, &sac);
+        if !asset_reps.contains(reporter) {
+            let max = registry_client.max_reporters();
+            if asset_reps.len() >= max {
+                reclaim_asset(env, &registry_client, &sac);
+                asset_reps = asset_reporters(env, &sac);
+            }
+            if asset_reps.len() >= max {
+                panic_with_error!(env, LedgerError::TooManyReportersPerAsset);
+            }
+        }
+        index.push_back(reporter.clone());
+        write_persistent(env, &DataKey::Reporters(sac.clone(), tier), &index);
+    }
+    let now = env.ledger().timestamp();
+    let report = ReserveReport {
+        amount,
+        as_of,
+        posted_at: now,
+        tier,
+        reporter: reporter.clone(),
+        doc_hash: doc_hash.clone(),
+        doc_uri: doc_uri.clone(),
+    };
+    write_persistent(env, &key, &report);
+    push_recent_report(
+        env,
+        RecentReport {
+            sac: sac.clone(),
+            report: report.clone(),
+        },
+    );
+    let sequence = env.ledger().sequence();
+    write_persistent(
+        env,
+        &DataKey::ReportPostedLedger(sac.clone(), tier, reporter.clone()),
+        &sequence,
+    );
+    bump_instance(env);
+    let _ = RegistryClient::new(env, &registry(env)).try_record_report_outcome(
+        &env.current_contract_address(),
+        reporter,
+        &true,
+    );
+    ReservePosted {
+        sac: sac.clone(),
+        tier,
+        amount,
+        as_of,
+        reporter: reporter.clone(),
+        doc_hash,
+        doc_uri,
+    }
+    .publish(env);
+    if let Some(sup) = peek::<SupplySnapshot>(env, &DataKey::Supply(sac.clone())) {
+        if let Some(best) = best_report(env, &sac, Tier::Transcribed) {
+            history_push(
+                env,
+                &sac,
+                CoverageSnapshot {
+                    bps: compute_bps(best.amount, sup.amount),
+                    supply: sup.amount,
+                    reserves: best.amount,
+                    tier: best.tier,
+                    ledger: sequence,
+                    timestamp: now,
+                },
+            );
+        }
+    }
+    tier
 }
 
 pub(crate) fn alias_target(env: &Env, asset: &Address, peek_only: bool) -> Address {
@@ -922,7 +1137,8 @@ impl CoverageLedger {
         record
     }
 
-    /// Remove multiple listed assets in a single transaction.
+    /// Remove multiple listed assets in a single transaction, together with
+    /// every per-asset entry the ledger keeps for them.
     pub fn batch_delist(env: Env, assets_to_remove: Vec<Address>) {
         admin(&env).require_auth();
         let mut removed_any = false;
@@ -938,10 +1154,36 @@ impl CoverageLedger {
                 .remove(&DataKey::Supply(sac.clone()));
             env.storage()
                 .persistent()
+                .remove(&DataKey::SupplyPostedLedger(sac.clone()));
+            env.storage()
+                .persistent()
                 .remove(&DataKey::NativeSupply(sac.clone()));
             env.storage()
                 .persistent()
                 .remove(&DataKey::Alias(sac.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::IssuerDelegate(sac.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::HistoryHead(sac.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::HistoryCount(sac.clone()));
+            for slot in 0..HISTORY_CAPACITY {
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::HistorySlot(sac.clone(), slot));
+            }
+            let disputes_key = DataKey::AssetDisputes(sac.clone());
+            if let Some(disputes) = env.storage().persistent().get::<_, Vec<u64>>(&disputes_key) {
+                for as_of in disputes.iter() {
+                    env.storage()
+                        .persistent()
+                        .remove(&DataKey::Dispute(sac.clone(), as_of));
+                }
+                env.storage().persistent().remove(&disputes_key);
+            }
             for tier in Tier::ALL_DESC {
                 env.storage()
                     .persistent()
@@ -976,6 +1218,28 @@ impl CoverageLedger {
                 }
             }
             write_persistent(&env, &DataKey::Assets, &remaining);
+            let recent_key = DataKey::RecentReports;
+            if let Some(recent) = env
+                .storage()
+                .persistent()
+                .get::<_, Vec<RecentReport>>(&recent_key)
+            {
+                let mut kept = Vec::new(&env);
+                for entry in recent.iter() {
+                    if env
+                        .storage()
+                        .persistent()
+                        .has(&DataKey::Asset(entry.sac.clone()))
+                    {
+                        kept.push_back(entry);
+                    }
+                }
+                if kept.is_empty() {
+                    env.storage().persistent().remove(&recent_key);
+                } else {
+                    write_persistent(&env, &recent_key, &kept);
+                }
+            }
             bump_instance(&env);
         }
     }
@@ -1109,17 +1373,60 @@ impl CoverageLedger {
     ) -> Tier {
         reporter.require_auth();
         require_not_paused(&env);
+        post_reserve_inner(&env, &reporter, sac, amount, as_of, doc_hash, doc_uri)
+    }
+
+    /// Post one reserve report per entry for the same reporter in one
+    /// transaction. All entries are validated in order; if any fails, the
+    /// whole transaction rolls back.
+    pub fn batch_post_report(env: Env, reporter: Address, reports: Vec<ReportPost>) -> Vec<Tier> {
+        reporter.require_auth();
+        require_not_paused(&env);
+        if reports.is_empty() {
+            panic_with_error!(&env, LedgerError::EmptyBatch);
+        }
+        let mut tiers = Vec::new(&env);
+        for entry in reports.iter() {
+            let tier = post_reserve_inner(
+                &env,
+                &reporter,
+                entry.sac,
+                entry.amount,
+                entry.as_of,
+                entry.doc_hash,
+                entry.doc_uri,
+            );
+            tiers.push_back(tier);
+        }
+        tiers
+    }
+
+    /// Correct the figure or document of the caller's existing report for
+    /// `sac` within [`REPORT_AMENDMENT_WINDOW_SECS`] of posting it.
+    pub fn amend_report(
+        env: Env,
+        reporter: Address,
+        sac: Address,
+        amount: i128,
+        doc_hash: BytesN<32>,
+        doc_uri: String,
+    ) -> Tier {
+        reporter.require_auth();
+        require_not_paused(&env);
         let asset = require_listed(&env, &sac);
         let tier = match resolve_tier(&env, &asset, &reporter) {
             Ok(tier) => tier,
             Err(error) => panic_with_error!(&env, error),
         };
+        match ensure_not_on_probation(&env, &reporter, tier) {
+            Ok(()) => {}
+            Err(error) => panic_with_error!(&env, error),
+        }
         check(
             &env,
             validate_non_negative_amount(amount)
                 .and_then(|_| validate_doc_uri(&doc_uri, configured_min_doc_uri_len(&env))),
         );
-        check(&env, validate_timestamp(as_of, env.ledger().timestamp()));
         if amount != 0 {
             if let Some(supply) = peek::<SupplySnapshot>(&env, &DataKey::Supply(sac.clone())) {
                 if supply.amount > 0 {
@@ -1132,74 +1439,42 @@ impl CoverageLedger {
         }
         migrate_legacy(&env, &sac, tier);
         let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
-        let mut index = reporters(&env, &sac, tier);
-        if let Some(previous) = peek::<ReserveReport>(&env, &key) {
-            if as_of <= previous.as_of {
-                panic_with_error!(&env, LedgerError::StaleReport);
-            }
-        }
-        if !index.contains(&reporter) {
-            let registry_client = RegistryClient::new(&env, &registry(&env));
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                index = reclaim_slots(&env, &registry_client, &sac, tier, &index);
-            }
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                panic_with_error!(&env, LedgerError::TooManyReporters);
-            }
-            let mut asset_reps = asset_reporters(&env, &sac);
-            if !asset_reps.contains(&reporter) {
-                let max = registry_client.max_reporters();
-                if asset_reps.len() >= max {
-                    reclaim_asset(&env, &registry_client, &sac);
-                    asset_reps = asset_reporters(&env, &sac);
-                }
-                if asset_reps.len() >= max {
-                    panic_with_error!(&env, LedgerError::TooManyReportersPerAsset);
-                }
-            }
-            index.push_back(reporter.clone());
-            write_persistent(&env, &DataKey::Reporters(sac.clone(), tier), &index);
-        }
+        let previous = match peek::<ReserveReport>(&env, &key) {
+            Some(previous) if previous.reporter == reporter => previous,
+            _ => panic_with_error!(&env, LedgerError::NoReportToAmend),
+        };
         let now = env.ledger().timestamp();
-        let report = ReserveReport {
+        if now
+            > previous
+                .posted_at
+                .saturating_add(REPORT_AMENDMENT_WINDOW_SECS)
+        {
+            panic_with_error!(&env, LedgerError::AmendmentWindowExpired);
+        }
+        let amended = ReserveReport {
             amount,
-            as_of,
-            posted_at: now,
+            as_of: previous.as_of,
+            posted_at: previous.posted_at,
             tier,
             reporter: reporter.clone(),
             doc_hash: doc_hash.clone(),
             doc_uri: doc_uri.clone(),
         };
-        write_persistent(&env, &key, &report);
-        push_recent_report(
-            &env,
-            RecentReport {
-                sac: sac.clone(),
-                report: report.clone(),
-            },
-        );
-        let sequence = env.ledger().sequence();
-        write_persistent(
-            &env,
-            &DataKey::ReportPostedLedger(sac.clone(), tier, reporter.clone()),
-            &sequence,
-        );
+        write_persistent(&env, &key, &amended);
+        replace_recent_report(&env, &sac, &amended);
         bump_instance(&env);
-        let _ = RegistryClient::new(&env, &registry(&env)).try_record_report_outcome(
-            &env.current_contract_address(),
-            &reporter,
-            &true,
-        );
-        ReservePosted {
+        ReserveAmended {
             sac: sac.clone(),
             tier,
             amount,
-            as_of,
+            previous_amount: previous.amount,
+            as_of: previous.as_of,
             reporter,
             doc_hash,
             doc_uri,
         }
         .publish(&env);
+        let sequence = env.ledger().sequence();
         if let Some(sup) = peek::<SupplySnapshot>(&env, &DataKey::Supply(sac.clone())) {
             if let Some(best) = best_report(&env, &sac, Tier::Transcribed) {
                 history_push(
@@ -1337,6 +1612,7 @@ impl CoverageLedger {
             hold_until_ledger,
         };
         write_persistent(&env, &key, &record);
+        index_dispute(&env, &sac, as_of);
         bump_instance(&env);
         ReportDisputed {
             sac,
@@ -1354,6 +1630,7 @@ impl CoverageLedger {
             panic_with_error!(&env, LedgerError::DisputeNotFound);
         }
         env.storage().persistent().remove(&key);
+        unindex_dispute(&env, &sac, as_of);
         bump_instance(&env);
         DisputeResolved { sac, as_of }.publish(&env);
     }

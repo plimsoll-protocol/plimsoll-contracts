@@ -282,7 +282,9 @@ when several apply the caller sees the first:
 | `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `ReporterOnProbation`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `batch_post_report` | auth, `Paused`, `EmptyBatch`, then the per-entry `post_reserve` checks; any failure reverts the whole batch |
+| `amend_report` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `ReporterOnProbation`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `NoReportToAmend`, `AmendmentWindowExpired` |
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
@@ -384,14 +386,15 @@ when several apply the caller sees the first:
 
 ### 10 `StaleReport`
 
-- **Raised by:** `post_reserve`.
+- **Raised by:** `post_reserve`, `batch_post_report`.
 - **Cause:** `as_of` is not later than the `as_of` of this reporter's stored
   report at this tier. Staleness is per reporter: another reporter's report,
   however recent, never causes it. A retried submission whose first attempt
-  succeeded also lands here.
+  succeeded also lands here. Within the amendment window, use `amend_report`
+  to correct the figure instead of restating it.
 - **Remedy:** Check `get_reports(sac)` for your existing report. If it is
   there, your figure is already on chain. Restating needs a later `as_of`
-  than the one you posted before.
+  than the one you posted before, or `amend_report` before the window closes.
 
 ### 11 `InvalidUri`
 
@@ -496,6 +499,42 @@ when several apply the caller sees the first:
   `reporter-registry.set_max_reporters(n)`. With the default cap this error is
   unreachable, because the per-tier caps allow at most twelve entries per
   asset and `TooManyReporters` is checked first.
+### 26 `NoReportToAmend`
+
+- **Raised by:** `amend_report`.
+- **Cause:** The caller has no stored report for this asset at the tier their
+  current identity resolves to.
+- **Remedy:** Post a report with `post_reserve` first; `amend_report` only
+  corrects an existing report and never creates one.
+
+### 27 `AmendmentWindowExpired`
+
+- **Raised by:** `amend_report`.
+- **Cause:** More than `REPORT_AMENDMENT_WINDOW_SECS` (3,600 seconds) have
+  passed since the report's `posted_at`. The window is anchored to the
+  original posting time and does not restart on a correction.
+- **Remedy:** Post a fresh report with a later `as_of`; the expired report
+  remains in force until then.
+
+### 28 `EmptyBatch`
+
+- **Raised by:** `batch_post_report`.
+- **Cause:** The list of reports is empty, so the call would do nothing.
+- **Remedy:** Pass at least one `ReportPost`. A single report can use
+  `post_reserve`.
+
+### 29 `ReporterOnProbation`
+
+- **Raised by:** `post_reserve`, `batch_post_report`, `amend_report`,
+  `can_post_report`.
+- **Cause:** The registry has a non-zero probation period configured and the
+  reporter's `added_at` is less than that many seconds ago. New auditors and
+  transcribers may not publish reserve figures until probation ends; the
+  issuer account and its delegate are exempt, and supply posters can keep
+  posting supply snapshots.
+- **Remedy:** Wait until `current timestamp >= added_at + probation_period()`,
+  then post again. Read `is_on_probation(reporter)` on the registry to check.
+
 ### 20 `UriTooShort`
 
 - **Raised by:** `post_reserve`.

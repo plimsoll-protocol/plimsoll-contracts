@@ -6,10 +6,10 @@ use plimsoll_types::{
 use soroban_sdk::{contractimpl, Address, BytesN, Env, Symbol, Vec};
 
 use super::{
-    bump_instance, configured_max_reporters, meets_minimum_stake, read_persistent, read_score,
-    reporters, DataKey, DisputeRecord, ReporterRegistry, ReporterRegistryArgs,
-    ReporterRegistryClient, DISPUTE_HOLDING_PERIOD_SECS, MAX_NAME_LEN, MAX_REPORTERS_PAGE_LIMIT,
-    VERSION,
+    bump_instance, configured_max_reporters, configured_probation_period, meets_minimum_stake,
+    read_persistent, read_score, reporters, DataKey, DisputeRecord, ReporterRegistry,
+    ReporterRegistryArgs, ReporterRegistryClient, DISPUTE_HOLDING_PERIOD_SECS, MAX_NAME_LEN,
+    MAX_REPORTERS_PAGE_LIMIT, VERSION,
 };
 
 pub(crate) fn dispute_quorum_impl(env: &Env) -> u32 {
@@ -70,6 +70,23 @@ impl ReporterRegistry {
 
     pub fn max_reporters(env: Env) -> u32 {
         configured_max_reporters(&env)
+    }
+
+    pub fn probation_period(env: Env) -> u64 {
+        configured_probation_period(&env)
+    }
+
+    /// Whether `reporter` is still inside the probation window measured from
+    /// its `added_at` timestamp. An unregistered address is not on probation.
+    pub fn is_on_probation(env: Env, reporter: Address) -> bool {
+        let period = configured_probation_period(&env);
+        if period == 0 {
+            return false;
+        }
+        match read_persistent::<ReporterInfo>(&env, &DataKey::Reporter(reporter)) {
+            Some(info) => env.ledger().timestamp() < info.added_at.saturating_add(period),
+            None => false,
+        }
     }
 
     pub fn stake_of(env: Env, reporter: Address) -> i128 {

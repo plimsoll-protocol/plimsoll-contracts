@@ -56,6 +56,22 @@
       }
     },
     {
+      "name": "reserve_amended",
+      "topics": [
+        "reserve_amended",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "amount": 9850000000,
+        "as_of": 1700000000,
+        "doc_hash": "<bytes32>",
+        "doc_uri": "<string>",
+        "previous_amount": 9900000000,
+        "reporter": "<account>"
+      }
+    },
+    {
       "name": "reserve_posted",
       "topics": [
         "reserve_posted",
