@@ -1072,6 +1072,20 @@ vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 `WithdrawalDelayNotElapsed = 6`. Causes and remedies, and the asset-contract
 errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 
+### Audit log
+
+The vault keeps an append-only log of its mutations in persistent storage. No
+function updates or removes an entry. `AuditEntry` holds `seq` (from 0),
+`action`, `actor`, `amount` (0 when no asset amount applies) and `timestamp`.
+
+Actions: `Initialized`, `ThresholdsUpdated`, `Deposit`, `WithdrawalRequested`,
+`WithdrawalExecuted`, `WithdrawalQueued`, `WithdrawalDelaySet`,
+`AdminProposed`, `AdminTransferred`. A call that fails records nothing.
+
+- `get_audit_log(start: u64, limit: u32) -> Vec<AuditEntry>`: oldest first,
+  at most 50 entries. No auth.
+- `audit_log_count() -> u64`: entries written so far. No auth.
+
 ## User flow → function map
 
 | Step in the product | Function |
