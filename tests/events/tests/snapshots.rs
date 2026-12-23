@@ -54,6 +54,7 @@ struct Fixture {
     ledger_id: Address,
     ledger: CoverageLedgerClient<'static>,
     registry_id: Address,
+    registry: ReporterRegistryClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
@@ -104,6 +105,7 @@ fn setup() -> Fixture {
         ledger_id,
         ledger,
         registry_id,
+        registry,
         sac,
         issuer,
         poster,
@@ -282,7 +284,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let f = setup();
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
     let sequence = f.env.ledger().sequence();
@@ -323,6 +325,32 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         &BytesN::from_array(&f.env, &[4; 32]),
         &soroban_sdk::String::from_str(&f.env, "https://example.org/published.pdf"),
     );
+    events.extend(take(&f.env, &f.ledger_id));
+
+    // Dispute bond (#279): a watcher stakes the bond, then forfeits it.
+    f.ledger.set_dispute_bond(&(5 * UNIT));
+    let watcher = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &soroban_sdk::String::from_str(&f.env, "watch"),
+    );
+    soroban_sdk::token::StellarAssetClient::new(&f.env, &f.sac).mint(&watcher, &(20 * UNIT));
+    f.ledger.dispute_report(&watcher, &f.sac, &T0);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.resolve_dispute(&f.sac, &T0, &false);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    // Watcher subscription (#275): pay for a period, then renew after expiry.
+    f.ledger.set_subscription_config(&f.sac, &UNIT, &DAY);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.subscribe_watcher(&watcher);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.env.ledger().set_timestamp(T0 + DAY + 1);
+    f.ledger.renew_subscription(&watcher);
     events.extend(take(&f.env, &f.ledger_id));
 
     // The registry address stands in as the token: enabling does not call it,
@@ -370,6 +398,12 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_delisted",
         "supply_posted",
         "reserve_posted",
+        "report_disputed",
+        "dispute_bond_settled",
+        "dispute_resolved",
+        "subscription_config_set",
+        "watcher_subscribed",
+        "subscription_renewed",
         "native_supply_enabled",
         "paused",
         "unpaused",
@@ -393,7 +427,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
 #[test]
 fn covered_vault_event_schema_matches_the_snapshot() {
     let f = setup();
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
 
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
@@ -416,14 +450,14 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     let vault_id = f.env.register(
         CoveredVault,
         (
-            vault_admin,
-            Address::generate(&f.env),
+            vault_admin.clone(),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            vault_admin,
+            vault_admin.clone(),
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
@@ -447,21 +481,14 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.accept_admin();
     events.extend(take(&f.env, &vault_id));
 
-    let next_vault_admin = Address::generate(&f.env);
-    vault.propose_admin(&next_vault_admin);
-    events.extend(take(&f.env, &vault_id));
-
-    vault.accept_admin();
-    events.extend(take(&f.env, &vault_id));
-
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "deposited",
+        "withdrawal_queued",
         "withdrawn",
         "vault_admin_proposed",
         "vault_admin_transferred",
     ] {
-    for expected in ["deposited", "withdrawal_queued", "withdrawn"] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"

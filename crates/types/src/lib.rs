@@ -8,11 +8,6 @@ pub mod attestation;
 mod ledger_client;
 pub use ledger_client::is_covered;
 
-mod ledger_client;
-pub use ledger_client::is_covered;
-
-pub mod attestation;
-
 /// One day of ledgers at a 5-second close time.
 pub const DAY_IN_LEDGERS: u32 = 17_280;
 /// Extend a persistent entry once it has less than this many ledgers left.
@@ -53,15 +48,6 @@ pub const MAX_PLAUSIBLE_BPS: u32 = 1_000_000;
 /// it. The registry stores the setting; the coverage ledger applies it when a
 /// reporter posts a figure for an asset for the first time.
 pub const DEFAULT_MAX_REPORTERS_PER_ASSET: u32 = 20;
-/// Whether an asset is covered, stale, or uncovered. Ordered: higher is better.
-#[contracttype]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
-#[repr(u32)]
-pub enum CoverageStatus {
-    Uncovered = 0,
-    Stale = 1,
-    Covered = 2,
-}
 
 /// What a registered address is allowed to say.
 #[contracttype]
@@ -73,28 +59,6 @@ pub enum Role {
     SupplyPoster = 3,
     /// A registered watcher may dispute reserve reports.
     Watcher = 4,
-}
-
-/// Access tier in the reporter registry's role-based access control model.
-///
-/// Three tiers exist in ascending order of privilege:
-/// - `Observer`: may read reporter metadata (including fields not publicly
-///   exposed) but may not post reports or modify registry state.
-/// - `Reporter`: may post supply snapshots or reserve reports to the coverage
-///   ledger according to their `Role`; subsumes Observer.
-/// - `Admin`: may assign and revoke roles; subsumes Reporter.
-///
-/// Every address assigned a role in the registry holds exactly one tier.
-/// Existing entries that were created with `set_reporter` are treated as
-/// `Reporter` tier when queried through `access_tier` — no data migration is
-/// required.
-#[contracttype]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
-#[repr(u32)]
-pub enum RegistryRole {
-    Observer = 1,
-    Reporter = 2,
-    Admin = 3,
 }
 
 /// Access tier in the reporter registry's role-based access control model.
@@ -285,7 +249,8 @@ pub enum CoverageStatus {
     /// No figure exists yet, or fresh figures are below the requested minimum.
     Uncovered,
     /// The ledger's incident switch is on.
-    Paused,}
+    Paused,
+}
 
 /// A proposed contract upgrade and the first ledger at which it may execute.
 #[contracttype]
@@ -358,10 +323,9 @@ pub trait RegistryInterface {
 
     /// The registry-level cap on how many reporters one asset may hold.
     fn max_reporters(env: Env) -> u32;
-    fn record_report_outcome(env: Env, ledger: Address, reporter: Address, accepted: bool);
 
-    /// The registry-level cap on how many reporters one asset may hold.
-    fn max_reporters(env: Env) -> u32;
+    /// Record the outcome of a ledger write so the registry can score the
+    /// reporter. Called after the ledger has already accepted or rejected it.
     fn record_report_outcome(env: Env, ledger: Address, reporter: Address, accepted: bool);
 }
 
@@ -372,13 +336,27 @@ pub trait SupplyTokenInterface {
     fn total_supply(env: Env) -> i128;
 }
 
+/// The SEP-41 transfer surface coverage-ledger uses to move a dispute bond or
+/// a watcher subscription fee. Bonds are denominated in the disputed asset's
+/// own token; subscription fees in the admin-configured subscription token.
+#[contractclient(name = "SacTransferClient")]
+pub trait SacTransferInterface {
+    fn transfer(env: Env, from: Address, to: Address, amount: i128);
+}
+
 /// The subset of coverage-ledger that consumers call.
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
     fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
-    fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> CoverageStatus;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
+    fn coverage_status(
+        env: Env,
+        sac: Address,
+        min_bps: u32,
+        max_age: u64,
+        min_tier: Tier,
+    ) -> CoverageStatus;
     fn get_coverage_history(env: Env, sac: Address, limit: u32) -> Vec<CoverageSnapshot>;
     fn is_covered_at(
         env: Env,
@@ -388,13 +366,6 @@ pub trait CoverageLedgerInterface {
         min_tier: Tier,
         as_of_ledger: u32,
     ) -> bool;
-    fn coverage_status(
-        env: Env,
-        sac: Address,
-        min_bps: u32,
-        max_age: u64,
-        min_tier: Tier,
-    ) -> CoverageStatus;}
 }
 
 #[cfg(test)]
