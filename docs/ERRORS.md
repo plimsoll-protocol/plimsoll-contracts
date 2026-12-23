@@ -94,9 +94,6 @@ entries today: every code below is covered.
 | 3 | | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
 | 4 | | | [`InvalidThreshold`](#4-invalidthreshold) |
 | 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | |
-| 5 | [`InsufficientStake`](#5-insufficientstake) | [`NotReporter`](#5-notreporter) | |
-| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`ReporterAlreadyRegistered`](#7-reporteralreadyregistered) | [`FutureLedger`](#7-futureledger) | |
 
 | 3 | `UpgradeNotProposed` | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
 | 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`NoPendingAdmin`](#4-nopendingadmin) |
@@ -105,44 +102,33 @@ entries today: every code below is covered.
 | 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
 | 8 | [`InvalidMaxReporters`](#8-invalidmaxreporters) | [`StaleLedger`](#8-staleledger) | |
 | 9 | [`EmptyBatch`](#9-emptybatch) | [`FutureTimestamp`](#9-futuretimestamp) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
 | 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidDelay`](#4-invaliddelay) |
 | 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | [`NoPendingWithdrawal`](#5-nopendingwithdrawal) |
 | 6 | | [`InvalidAmount`](#6-invalidamount) | [`WithdrawalDelayNotElapsed`](#6-withdrawaldelaynotelapsed) |
 | 7 | | [`FutureLedger`](#7-futureledger) | |
 | 8 | | [`StaleLedger`](#8-staleledger) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
 | 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
-| 10 | | [`StaleReport`](#10-stalereport) | |
-| 11 | | [`InvalidUri`](#11-invaliduri) | |
-| 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
-| 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
-| 16 | | [`InsufficientStake`](#16-insufficientstake) | |
+| 10 | [`InvalidConfirmWindow`](#10-invalidconfirmwindow) | [`StaleReport`](#10-stalereport) | |
+| 11 | [`PendingRegistrationNotFound`](#11-pendingregistrationnotfound) | [`InvalidUri`](#11-invaliduri) | |
+| 12 | [`RegistrationExpired`](#12-registrationexpired) | [`ImplausibleAmount`](#12-implausibleamount) | |
+| 13 | [`InvalidQuorum`](#13-invalidquorum) | [`TooManyReporters`](#13-toomanyreporters) | |
+| 16 | [`HoldingPeriodElapsed`](#16-holdingperiodelapsed) | [`InsufficientStake`](#16-insufficientstake) | |
 
-| 14 | | [`UpgradeNotProposed`](#14-upgradenotproposed) | |
-| 15 | | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | |
+| 14 | [`DuplicateDispute`](#14-duplicatedispute) | [`UpgradeNotProposed`](#14-upgradenotproposed) | |
+| 15 | [`DisputeAlreadyRejected`](#15-disputealreadyrejected) | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | |
 | 16 | | [`SelfAlias`](#16-selfalias) | |
-| 17 | | [`Paused`](#17-paused) | |
-| 18 | | [`LedgerTooOld`](#18-ledgertooold) | |
+| 17 | [`TooManyTags`](#17-toomanytags) | [`Paused`](#17-paused) | |
+| 18 | [`UntrustedLedger`](#18-untrustedledger) | [`LedgerTooOld`](#18-ledgertooold) | |
 | 19 | | [`NoReportToRetract`](#19-noreporttoretract) | |
 | 20 | | [`TooManyReportersPerAsset`](#20-toomanyreportersperasset) | |
 | 20 | | [`UriTooShort`](#20-uritoshort) | |
 
 ## RegistryError
 
-Raised by `reporter-registry`. These errors can be returned by admin
-configuration or reporter self-registration.
-
-Raised by `reporter-registry`. The role and upgrade errors are admin-only, so
-they reach maintainers rather than end users; `InvalidMetadata` is raised to a
-registered reporter updating their own entry.
 Raised by `reporter-registry`. The role, upgrade, stake, cap and batch errors
 are admin-only, so they reach maintainers rather than end users;
-`InvalidMetadata` is raised to a registered reporter updating their own entry.
+`InvalidMetadata` and `TooManyTags` are raised to a registered reporter
+updating their own entry.
 
 ### 1 `ReporterNotFound`
 
@@ -155,58 +141,15 @@ are admin-only, so they reach maintainers rather than end users;
 
 ### 2 `InvalidName`
 
-- **Raised by:** `set_reporter(reporter, role, name)` and
-  `register_reporter(reporter, name)`.
 - **Raised by:** `set_reporter(reporter, role, name)`,
-  `batch_register(reporters)`.
+  `batch_register(reporters)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
 - **Cause:** `name` is empty or longer than 64 bytes. The limit is in UTF-8
   bytes, not characters, so a 30-character name in a non-Latin script can
   exceed it.
 - **Remedy:** Use a short, non-empty display name of 1 to 64 bytes. In a batch
   one bad name fails the whole call and nothing is written; the entry that
   caused it is the one to fix.
-
-### 5 `InsufficientStake`
-
-- **Raised by:** `register_reporter(reporter, name)`.
-- **Cause:** The reporter's current balance of the configured native XLM SAC
-  is below `min_stake_stroops`.
-- **Remedy:** Fund the reporter with the required XLM balance, then retry.
-
-### 6 `InvalidStakeAmount`
-
-- **Raised by:** `set_stake_requirement(stake_asset, min_stake_stroops)`.
-- **Cause:** The configured minimum is negative.
-- **Remedy:** Set a non-negative number of stroops.
-
-### 7 `ReporterAlreadyRegistered`
-
-- **Raised by:** `register_reporter(reporter, name)`.
-- **Cause:** The address already has a role. Self-registration only creates a
-  new supply-poster entry and cannot replace an admin-managed role.
-- **Remedy:** Continue using the existing role, or ask the registry admin to
-  change it with `set_reporter`.
-
-### 5 `InsufficientStake`
-
-- **Raised by:** `register_reporter(reporter, name)`.
-- **Cause:** The reporter's current balance of the configured native XLM SAC
-  is below `min_stake_stroops`.
-- **Remedy:** Fund the reporter with the required XLM balance, then retry.
-
-### 6 `InvalidStakeAmount`
-
-- **Raised by:** `set_stake_requirement(stake_asset, min_stake_stroops)`.
-- **Cause:** The configured minimum is negative.
-- **Remedy:** Set a non-negative number of stroops.
-
-### 7 `ReporterAlreadyRegistered`
-
-- **Raised by:** `register_reporter(reporter, name)`.
-- **Cause:** The address already has a role. Self-registration only creates a
-  new supply-poster entry and cannot replace an admin-managed role.
-- **Remedy:** Continue using the existing role, or ask the registry admin to
-  change it with `set_reporter`.
 
 ### 5 `InvalidMetadata`
 
@@ -218,36 +161,23 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Shorten the URL or omit those fields. The `name` field is a
   `Symbol` and is already limited to 32 bytes by the host.
 
-### 6 `InvalidConfirmWindow`
-
-- **Raised by:** `register_reporter(reporter, role, name, confirm_window_ledgers)`.
-- **Cause:** `confirm_window_ledgers` is `0`.
-- **Remedy:** Pass a positive confirmation window in ledgers.
-
-### 7 `PendingRegistrationNotFound`
-
-- **Raised by:** `confirm_registration(reporter)`.
-- **Cause:** No pending registration exists for `reporter`.
-- **Remedy:** Have the admin call `register_reporter` first.
-
-### 8 `RegistrationExpired`
-
-- **Raised by:** `confirm_registration(reporter)`.
-- **Cause:** The current ledger sequence is past `expires_at_ledger`.
-- **Remedy:** Clean up with `cleanup_expired_registration` and have the admin
-  re-register the reporter.
 ### 6 `InvalidStakeAmount`
 
-- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`.
+- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`,
+  `set_stake_requirement(stake_asset, min_stake_stroops)`.
 - **Cause:** `amount` is zero or negative, or adding `amount` to the existing
-  stake would overflow `i128`.
+  stake, or to the total receipt supply, would overflow `i128`; or the configured minimum is negative.
 - **Remedy:** Pass a strictly positive `amount` within `i128` bounds.
 
 ### 7 `InsufficientStake`
 
-- **Raised by:** `reduce_stake(reporter, amount)`.
-- **Cause:** `amount` exceeds the reporter's currently tracked stake (`stake_of`).
-- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount.
+- **Raised by:** `reduce_stake(reporter, amount)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `amount` exceeds the reporter's currently tracked stake
+  (`stake_of`); or the proposed reporter's balance of the configured native
+  XLM SAC is below `min_stake_stroops`.
+- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount; or
+  fund the reporter with the required XLM balance, then retry.
 
 ### 8 `InvalidMaxReporters`
 
@@ -265,6 +195,64 @@ are admin-only, so they reach maintainers rather than end users;
   the caller that built it.
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
+
+### 10 `InvalidConfirmWindow`
+
+- **Raised by:** `register_reporter(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `confirm_window_ledgers` is `0`.
+- **Remedy:** Pass a positive confirmation window in ledgers.
+
+### 11 `PendingRegistrationNotFound`
+
+- **Raised by:** `confirm_registration(reporter)`.
+- **Cause:** No pending registration exists for `reporter`.
+- **Remedy:** Have the admin call `register_reporter` first.
+
+### 12 `RegistrationExpired`
+
+- **Raised by:** `confirm_registration(reporter)`.
+- **Cause:** The current ledger sequence is past `expires_at_ledger`.
+- **Remedy:** Clean up with `cleanup_expired_registration` and have the admin
+  re-register the reporter.
+
+### 13 `InvalidQuorum`
+
+- **Raised by:** `set_dispute_quorum(quorum)`.
+- **Cause:** `quorum` is zero, which would reject reports nobody disputed.
+- **Remedy:** Set at least 1.
+
+### 14 `DuplicateDispute`
+
+- **Raised by:** `dispute_report(watcher, report_id)`.
+- **Cause:** This watcher has already disputed this report.
+- **Remedy:** None needed; the first dispute counts. The quorum needs distinct
+  watchers.
+
+### 15 `DisputeAlreadyRejected`
+
+- **Raised by:** `dispute_report(watcher, report_id)`.
+- **Cause:** The report already met the quorum and is rejected.
+- **Remedy:** None needed. Read the outcome with `get_dispute(report_id)`.
+
+### 16 `HoldingPeriodElapsed`
+
+- **Raised by:** `dispute_report(watcher, report_id)`.
+- **Cause:** More than 24 hours have passed since the first dispute.
+- **Remedy:** The dispute can no longer accrue; raise it with the registry
+  admin.
+
+### 17 `TooManyTags`
+
+- **Raised by:** `update_reporter_tags(reporter, tags)`.
+- **Cause:** More than 5 tags were passed.
+- **Remedy:** Pass at most 5.
+
+### 18 `UntrustedLedger`
+
+- **Raised by:** `record_report_outcome(ledger, reporter, accepted)`.
+- **Cause:** `ledger` is not the contract configured with `set_ledger`.
+- **Remedy:** Have the registry admin call `set_ledger` with the live coverage
+  ledger.
 
 ## LedgerError
 

@@ -36,6 +36,7 @@ who must sign; reads need no signature.
 | `get_reporter(reporter)` | anyone (read) | — |
 | `get_reporter_metadata(reporter)` | anyone (read) | — |
 | `stake_of(reporter)` | anyone (read) | — |
+| `receipt_balance(reporter)`, `receipt_supply()` | anyone (read) | — |
 | `role_of(reporter)` | anyone (read) | — |
 | `pending_upgrade()` | anyone (read) | — |
 | `set_reporter(reporter, role, name)` | the registry admin | Host auth failure |

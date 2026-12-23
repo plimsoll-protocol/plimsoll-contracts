@@ -354,6 +354,32 @@ treat the reporter's reports as inactive from this event until a later
 `reporter_set` gives the role back. The indexer leaves the history in place. No
 testnet example: nothing has been revoked on the demo deployment.
 
+### `receipt_minted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `receipt_minted` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `amount` | `i128` |
+| data | `balance` | `i128` |
+
+Raised after `stake_changed` when a stake change leaves a reporter with more
+deposit receipts than before. `amount` is what was minted and `balance` what
+the reporter now holds, which equals their tracked stake. For stake recorded
+before receipts existed, `amount` can differ from the change in stake.
+
+### `receipt_burned`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `receipt_burned` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `amount` | `i128` |
+| data | `balance` | `i128` |
+
+Raised after `stake_changed` by `reduce_stake`, and by `revoke` and
+`batch_deregister` with `balance = 0` when the reporter held receipts.
+
 ### `max_reporters_set`
 
 | | Name | Type |

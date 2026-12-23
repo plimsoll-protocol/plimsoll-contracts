@@ -146,6 +146,8 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | `Metadata(Address)` (persistent) | `update_reporter_metadata` (write), `get_reporter_metadata` (read) |
 | `DisplayName(Address)` (persistent) | `set_reporter_name` (write), `get_reporter_name` (read) |
 | `Stake(Address)` (persistent) | `top_up_stake`, `reduce_stake` (write), `stake_of` (read) |
+| `Receipt(Address)` (persistent) | `top_up_stake`, `reduce_stake` (write), `receipt_balance` (read) |
+| `ReceiptSupply` (instance) | shares the instance TTL with `Admin` |
 
 **coverage-ledger**
 
@@ -241,9 +243,9 @@ Decides who may speak. Holds no money.
 | `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
 | `Dispute(BytesN<32>)` | persistent, TTL extended on write and read | `DisputeRecord` |
-| `DisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
-| `Reporters` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in first-registration order |
+| `Receipt(Address)` | persistent, TTL extended on write and read | `i128`: deposit receipts held |
+| `ReceiptSupply` | instance | `i128` (absent means `0`) |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 
 **Functions**
@@ -254,20 +256,19 @@ Decides who may speak. Holds no money.
 | `admin()` | — | `Address` | — | — |
 | `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64) | `reporter_set {reporter} role, name` |
 | `set_stake_requirement(stake_asset: Address, min_stake_stroops: i128)` | admin | `()` | `InvalidStakeAmount` | `stake_requirement_set {stake_asset} min_stake_stroops` |
-| `register_reporter(reporter: Address, name: String)` | reporter | `()` | `InvalidName`, `ReporterAlreadyRegistered`, `InsufficientStake` | `reporter_set {reporter} SupplyPoster, name` |
 | `has_minimum_stake(reporter: Address)` | — | `bool` | — | — |
 | `min_stake_stroops()` | — | `i128` | — | — |
-| `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
-| `register_reporter(reporter: Address, role: Role, name: String, confirm_window_ledgers: u32)` | admin | `()` | `InvalidName` (len 0 or > 64), `InvalidConfirmWindow` (0) | `reporter_registration_proposed {reporter} role, name, expires_at_ledger` |
+| `register_reporter(reporter: Address, role: Role, name: String, confirm_window_ledgers: u32)` | admin | `()` | `InvalidName` (len 0 or > 64), `InvalidConfirmWindow` (0), `InsufficientStake` (XLM balance below the minimum) | `reporter_registration_proposed {reporter} role, name, expires_at_ledger` |
 | `confirm_registration(reporter: Address)` | reporter | `()` | `PendingRegistrationNotFound`, `RegistrationExpired` | `reporter_registration_confirmed {reporter} role, name` |
 | `cleanup_expired_registration(reporter: Address)` | — | `bool` | — | `reporter_registration_expired {reporter}` (when expired) |
 | `get_pending_reporter(reporter: Address)` | — | `Option<PendingReporter>` | — | — |
-| `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_revoked {reporter}` |
 | `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
-| `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `stake_changed {reporter} old_stake, new_stake` (if stake > 0), `reporter_revoked {reporter}` |
-| `top_up_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake` |
-| `reduce_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake` |
+| `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `stake_changed {reporter} old_stake, new_stake` (if stake > 0), `receipt_burned {reporter} amount, balance` (if receipts > 0), `reporter_revoked {reporter}` |
+| `top_up_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake`, `receipt_minted {reporter} amount, balance` |
+| `reduce_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake`, `receipt_burned {reporter} amount, balance` |
 | `stake_of(reporter: Address)` | — | `i128` | — | — |
+| `receipt_balance(reporter: Address)` | — | `i128` | — | — |
+| `receipt_supply()` | — | `i128` | — | — |
 | `update_reporter_metadata(reporter: Address, name: Option<Symbol>, website_uri: Option<String>, contact_hash: Option<Bytes>)` | reporter | `()` | `ReporterNotFound`, `InvalidMetadata` (URI empty or > 256 bytes; contact hash > 64 bytes) | `reporter_metadata_updated {reporter} name, website_uri, contact_hash` |
 | `get_reporter_metadata(reporter: Address)` | — | `Option<ReporterMetadata>` | — | — |
 | `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
@@ -303,7 +304,8 @@ Rules:
   unchanged.
 - `revoke` removes the reporter from `ReporterIndex`; the reporters after it
   move up one place, so the order stays first-indexed order.
-- `reporter_count()` is the length of `ReporterIndex`.
+- `reporter_count()` counts the addresses in `ReporterIndex` whose
+  `Reporter(Address)` entry is still present.
 - `reporters(start, limit)` returns up to `min(limit, 100)` addresses from
   `ReporterIndex` starting at position `start`, and an empty list when `start`
   is past the end.
@@ -315,67 +317,28 @@ Rules:
   behavioural change. The wasm also carries `description` and `repository`
   entries in its contract metadata.
 
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
+Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
+`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
+`InvalidStakeAmount = 6`, `InsufficientStake = 7`, `InvalidMaxReporters = 8`,
+`EmptyBatch = 9`, `InvalidConfirmWindow = 10`,
+`PendingRegistrationNotFound = 11`, `RegistrationExpired = 12`,
+`InvalidQuorum = 13`, `DuplicateDispute = 14`, `DisputeAlreadyRejected = 15`,
+`HoldingPeriodElapsed = 16`, `TooManyTags = 17`, `UntrustedLedger = 18`.
 
 Rules:
 
 - `set_stake_requirement` configures the native XLM Stellar Asset Contract and
   a non-negative minimum balance in stroops. The admin supplies the network's
   native XLM SAC address.
-- `register_reporter` lets an address register itself only as a `SupplyPoster`.
-  It requires the reporter's auth, rejects an address already in the registry,
-  and checks that its current XLM balance meets `MinStakeStroops`.
-- `has_minimum_stake` compares the reporter's current XLM balance with the
-  configured minimum. `coverage-ledger.post_supply` checks it on every post,
-  so a reporter that later falls below the requirement cannot submit a
-  snapshot. This is a balance requirement, not a transfer or custody of XLM.
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
-The display name is stored separately from `ReporterInfo` so existing reporter
-records remain decodable. Soroban `Symbol` values are limited to 32 characters.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InsufficientStake = 5`, `InvalidStakeAmount = 6`,
-`ReporterAlreadyRegistered = 7`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`.
-Rules:
-
-- `set_stake_requirement` configures the native XLM Stellar Asset Contract and
-  a non-negative minimum balance in stroops. The admin supplies the network's
-  native XLM SAC address.
-- `register_reporter` lets an address register itself only as a `SupplyPoster`.
-  It requires the reporter's auth, rejects an address already in the registry,
-  and checks that its current XLM balance meets `MinStakeStroops`.
+- `register_reporter` checks that the proposed reporter's current XLM balance
+  meets `MinStakeStroops`.
 - `has_minimum_stake` compares the reporter's current XLM balance with the
   configured minimum. `coverage-ledger.post_supply` checks it on every post,
   so a reporter that later falls below the requirement cannot submit a
   snapshot. This is a balance requirement, not a transfer or custody of XLM.
 
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InsufficientStake = 5`, `InvalidStakeAmount = 6`,
-`ReporterAlreadyRegistered = 7`.
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
 The display name is stored separately from `ReporterInfo` so existing reporter
 records remain decodable. Soroban `Symbol` values are limited to 32 characters.
-
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`InvalidMaxReporters = 8`, `EmptyBatch = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidQuorum = 6`, `DuplicateDispute = 7`, `DisputeAlreadyRejected = 8`,
-`HoldingPeriodElapsed = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidConfirmWindow = 6`, `PendingRegistrationNotFound = 7`,
-`RegistrationExpired = 8`.
 
 Two-factor reporter activation splits onboarding into `register_reporter`
 (admin creates a `PendingReporter` entry expiring at `current_ledger +
@@ -385,12 +348,6 @@ accepts before expiry, moving the entry to `Reporter(Address)`). While pending,
 for `post_reserve` or `post_supply`. Expired pending entries are cleaned up by
 `cleanup_expired_registration`, which removes the entry and emits
 `reporter_registration_expired`.
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`.
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`InvalidMaxReporters = 8`, `EmptyBatch = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidQuorum = 6`, `DuplicateDispute = 7`, `DisputeAlreadyRejected = 8`,
-`HoldingPeriodElapsed = 9`.
 
 Reporter metadata is optional and lives under its own `Metadata(Address)` key,
 not in `ReporterInfo`. A reporter registered before metadata existed therefore
@@ -401,7 +358,7 @@ record: a `None` field clears that field, and the reporter must be registered.
 `set_reporter` does not touch metadata or stake.
 
 A reporter's on-chain display name is optional and lives under its own
-`DisplayName(Address)` key, so entries stored before it existed are
+`ReporterDisplayName(Address)` key, so entries stored before it existed are
 unaffected and `get_reporter` keeps its shape. Only the registered reporter
 can set it, with `set_reporter_name`; calling it again replaces the name.
 The 32-character maximum is enforced by the `Symbol` type itself (a longer
@@ -409,7 +366,7 @@ symbol cannot be constructed or passed in). `get_reporter_name` returns
 `None` until a name is set, and `revoke` removes the name with the other
 entries. `set_reporter` does not touch it.
 
-The `Reporters` index is what makes `reporter_count` possible without an
+The `ReporterIndex` is what makes `reporter_count` possible without an
 enumeration primitive: `set_reporter` appends an address the first time it is
 registered (a later role or name change is not a second reporter), and
 `revoke` removes it. The index entry is deleted with the last reporter, so an
@@ -424,6 +381,31 @@ Tracked stake lives under `Stake(Address)` and defaults to `0` when absent.
 `top_up_stake` and `reduce_stake` require positive `amount` (`> 0`), and
 `reduce_stake` removes the key when the balance reaches `0`. Both emit
 `stake_changed {reporter} old_stake, new_stake` after the state change.
+
+### Deposit receipts (issue #356)
+
+A reporter holds one deposit receipt per unit of tracked stake, so a reader can
+check a stake, and the total across all reporters, from the registry alone.
+
+- **Mint and burn.** Receipts have no entry point of their own. Every stake
+  change settles the reporter's receipts to the new stake: `top_up_stake`
+  mints, `reduce_stake` burns, and `revoke` and `batch_deregister` burn all of
+  them. The receipt event follows `stake_changed` in the same transaction.
+- **No double mint or burn.** The amount is the difference between the new
+  stake and the receipts already held, not the caller's `amount`, so the same
+  stake cannot be receipted twice, and a reporter listed twice in one
+  `batch_deregister` is burned once.
+- **Totals.** `receipt_supply()` is always the sum of every
+  `receipt_balance`. A top-up that would push it past `i128` fails with
+  `InvalidStakeAmount`.
+- **Not transferable, not redeemable.** The registry holds no money and tracked
+  stake is a figure the admin records. A receipt proves that record; it is not
+  a SEP-41 token and gives no claim on funds. There is no transfer or approve.
+- **Stake from before receipts.** A registry upgraded with stake already
+  recorded reads `receipt_balance = 0` for it. The reporter's next stake change
+  mints the full new stake, even when that change is a reduction; a revoke
+  emits no `receipt_burned`, because nothing was minted.
+
 Rules:
 
 - **Batch registration.** `batch_register` is `set_reporter` for a list: the
