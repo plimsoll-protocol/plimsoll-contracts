@@ -3,6 +3,9 @@
 //! withdrawals require a secondary approver, regardless of coverage status.
 #![no_std]
 
+mod audit;
+pub use audit::{AuditAction, AuditEntry};
+
 use plimsoll_types::{
     coverage_bps, CoverageLedgerClient, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
     CoverageLedgerClient, Tier, WithdrawalRequest, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
@@ -335,6 +338,7 @@ impl CoveredVault {
         };
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().set(&DataKey::Admin, &admin);
+        audit::record(&env, AuditAction::Initialized, &cfg.admin, 0);
         bump_instance(&env);
     }
 
@@ -365,6 +369,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::ThresholdsUpdated, &stored_admin, 0);
         ThresholdsUpdated {
             old_min_bps,
             old_max_age,
@@ -415,6 +420,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::ThresholdsUpdated, &stored_admin, 0);
         ThresholdsUpdated {
             old_min_bps,
             old_max_age,
@@ -447,6 +453,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::Deposit, &from, amount);
         Deposited {
             from,
             amount,
@@ -517,6 +524,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::WithdrawalRequested, &to, amount);
         WithdrawalQueued {
             to,
             amount,
@@ -550,6 +558,7 @@ impl CoveredVault {
             &to,
             &pending.amount,
         );
+        audit::record(&env, AuditAction::WithdrawalExecuted, &to, pending.amount);
         Withdrawn {
             to,
             amount: pending.amount,
@@ -584,6 +593,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .set(&DataKey::WithdrawalDelay, &delay_seconds);
+        audit::record(&env, AuditAction::WithdrawalDelaySet, &admin, 0);
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
@@ -615,6 +625,16 @@ impl CoveredVault {
         is_open(&env, &config(&env))
     }
 
+    /// Audit entries from sequence `start`, oldest first, at most 50 per call.
+    pub fn get_audit_log(env: Env, start: u64, limit: u32) -> soroban_sdk::Vec<AuditEntry> {
+        audit::page(&env, start, limit)
+    }
+
+    /// Number of audit entries written so far.
+    pub fn audit_log_count(env: Env) -> u64 {
+        audit::count(&env)
+    }
+
     /// The contract version, raised on every behavioural change.
     pub fn version(_env: Env) -> u32 {
         VERSION
@@ -635,6 +655,7 @@ impl CoveredVault {
     /// The caller must authorise this action.
     pub fn add_withdrawal_request(env: Env, requester: Address, amount: i128, unlock_ledger: u32) {
         requester.require_auth();
+        audit::record(&env, AuditAction::WithdrawalQueued, &requester, amount);
         add_withdrawal_request(&env, requester, amount, unlock_ledger);
     }
 
@@ -661,6 +682,7 @@ impl CoveredVault {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         bump_instance(&env);
+        audit::record(&env, AuditAction::AdminProposed, &admin(&env), 0);
         VaultAdminProposed { new_admin }.publish(&env);
     }
 
@@ -676,6 +698,7 @@ impl CoveredVault {
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         bump_instance(&env);
+        audit::record(&env, AuditAction::AdminTransferred, &new_admin, 0);
         VaultAdminTransferred {
             old_admin,
             new_admin,
@@ -694,6 +717,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::AdminProposed, &config(&env).admin, 0);
         VaultAdminProposed { new_admin }.publish(&env);
     }
 
@@ -711,6 +735,7 @@ impl CoveredVault {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        audit::record(&env, AuditAction::AdminTransferred, &new_admin, 0);
         VaultAdminTransferred { new_admin }.publish(&env);
     }
 
