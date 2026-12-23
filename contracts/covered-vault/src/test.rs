@@ -7,7 +7,7 @@ use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env, String,
+    Address, BytesN, Env, String, Vec,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -261,5 +261,122 @@ fn can_deposit_uses_the_stored_min_tier() {
     assert_eq!(
         f.vault.try_deposit(&f.user, &UNIT),
         Err(Ok(VaultError::NotCovered.into()))
+    );
+}
+
+// ---- migration (#304) ------------------------------------------------------
+
+fn fresh_vault(f: &Fixture, min_bps: u32) -> CoveredVaultClient<'static> {
+    let id = f.env.register(
+        CoveredVault,
+        (
+            f.ledger.address.clone(),
+            f.sac.clone(),
+            min_bps,
+            DAY,
+            Tier::IssuerSigned,
+        ),
+    );
+    CoveredVaultClient::new(&f.env, &id)
+}
+
+fn migration_from(f: &Fixture, balances: Vec<VaultBalance>) -> VaultMigration {
+    let cfg = f.vault.config();
+    VaultMigration {
+        from: f.vault.address.clone(),
+        ledger: cfg.ledger,
+        asset: cfg.asset,
+        min_bps: cfg.min_bps,
+        max_age: cfg.max_age,
+        min_tier: cfg.min_tier,
+        balances,
+    }
+}
+
+#[test]
+fn migration_moves_balances_and_tokens_to_new_vault() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let new_vault = fresh_vault(&f, 10_000);
+    let holders = Vec::from_array(&f.env, [f.user.clone()]);
+
+    f.vault.migrate(&new_vault.address, &holders);
+
+    assert_eq!(f.vault.balance(&f.user), 0);
+    assert_eq!(new_vault.balance(&f.user), 100 * UNIT);
+    assert_eq!(f.token.balance(&f.vault.address), 0);
+    assert_eq!(f.token.balance(&new_vault.address), 100 * UNIT);
+    // The destination vault opens normally and keeps the migrated balance.
+    assert_eq!(new_vault.deposit(&f.user, &UNIT), 101 * UNIT);
+    // The old vault is closed to deposits and withdrawals.
+    assert_eq!(
+        f.vault.try_deposit(&f.user, &UNIT),
+        Err(Ok(VaultError::Migrated.into()))
+    );
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &UNIT),
+        Err(Ok(VaultError::Migrated.into()))
+    );
+    assert_eq!(
+        f.vault.try_migrate(&new_vault.address, &holders),
+        Err(Ok(VaultError::Migrated.into()))
+    );
+}
+
+#[test]
+fn migration_with_a_missing_holder_fails() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let new_vault = fresh_vault(&f, 10_000);
+    let res = f.vault.try_migrate(&new_vault.address, &Vec::new(&f.env));
+    assert_eq!(res, Err(Ok(VaultError::InvalidMigration.into())));
+    // State is untouched.
+    assert_eq!(f.vault.balance(&f.user), 100 * UNIT);
+    assert_eq!(f.token.balance(&f.vault.address), 100 * UNIT);
+}
+
+#[test]
+fn migration_to_a_non_contract_fails() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &UNIT);
+    let holders = Vec::from_array(&f.env, [f.user.clone()]);
+    let target = Address::generate(&f.env);
+    assert_eq!(
+        f.vault.try_migrate(&target, &holders),
+        Err(Ok(VaultError::InvalidMigration.into()))
+    );
+    assert_eq!(
+        f.vault.try_migrate(&f.vault.address, &holders),
+        Err(Ok(VaultError::InvalidMigration.into()))
+    );
+}
+
+#[test]
+fn destination_vault_rejects_a_mismatched_config() {
+    let f = setup();
+    let wrong = fresh_vault(&f, 9_000);
+    let migration = migration_from(&f, Vec::new(&f.env));
+    assert_eq!(
+        wrong.try_import_migration(&f.vault.address, &migration),
+        Err(Ok(VaultError::InvalidMigration.into()))
+    );
+}
+
+#[test]
+fn destination_vault_imports_only_once() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &UNIT);
+    let new_vault = fresh_vault(&f, 10_000);
+    let holders = Vec::from_array(&f.env, [f.user.clone()]);
+    f.vault.migrate(&new_vault.address, &holders);
+
+    let again = migration_from(&f, Vec::new(&f.env));
+    assert_eq!(
+        new_vault.try_import_migration(&f.vault.address, &again),
+        Err(Ok(VaultError::Migrated.into()))
     );
 }

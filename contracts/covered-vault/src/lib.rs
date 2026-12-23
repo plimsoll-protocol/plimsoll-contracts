@@ -4,12 +4,12 @@
 #![no_std]
 
 use plimsoll_types::{
-    CoverageLedgerClient, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,
-    PERSISTENT_THRESHOLD,
+    CoverageLedgerClient, Tier, VaultBalance, VaultMigration, VaultMigrationClient,
+    INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Env,
+    Address, Env, Executable, Vec,
 };
 
 #[contracttype]
@@ -26,6 +26,8 @@ pub struct VaultConfig {
 #[derive(Clone)]
 enum DataKey {
     Config,
+    MigratedTo,
+    MigratedFrom,
     Balance(Address),
 }
 
@@ -36,6 +38,8 @@ pub enum VaultError {
     InvalidAmount = 1,
     NotCovered = 2,
     InsufficientBalance = 3,
+    Migrated = 4,
+    InvalidMigration = 5,
 }
 
 #[contractevent]
@@ -52,6 +56,24 @@ pub struct Withdrawn {
     #[topic]
     pub to: Address,
     pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultMigrated {
+    #[topic]
+    pub new_vault: Address,
+    pub total: i128,
+    pub accounts: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MigrationImported {
+    #[topic]
+    pub from_vault: Address,
+    pub total: i128,
+    pub accounts: u32,
 }
 
 #[contract]
@@ -122,6 +144,14 @@ impl CoveredVault {
 
     pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
         from.require_auth();
+        if env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::MigratedTo)
+            .is_some()
+        {
+            panic_with_error!(&env, VaultError::Migrated);
+        }
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -147,6 +177,14 @@ impl CoveredVault {
 
     pub fn withdraw(env: Env, to: Address, amount: i128) -> i128 {
         to.require_auth();
+        if env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::MigratedTo)
+            .is_some()
+        {
+            panic_with_error!(&env, VaultError::Migrated);
+        }
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -177,6 +215,142 @@ impl CoveredVault {
     /// Whether a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
         is_open(&env, &config(&env))
+    }
+
+    /// Move all accounting and tokens for `holders` to a newly deployed vault.
+    /// Authorised by the coverage ledger's admin. Fails unless the listed
+    /// holders' balances sum to the vault's token balance.
+    pub fn migrate(env: Env, new_vault: Address, holders: Vec<Address>) {
+        let cfg = config(&env);
+        CoverageLedgerClient::new(&env, &cfg.ledger)
+            .admin()
+            .require_auth();
+        if env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::MigratedTo)
+            .is_some()
+        {
+            panic_with_error!(&env, VaultError::Migrated);
+        }
+        if new_vault == env.current_contract_address()
+            || !matches!(new_vault.executable(), Some(Executable::Wasm(_)))
+        {
+            panic_with_error!(&env, VaultError::InvalidMigration);
+        }
+
+        let mut balances = Vec::new(&env);
+        let mut total: i128 = 0;
+        let mut accounts: u32 = 0;
+        for holder in holders.iter() {
+            let amount = balance_of(&env, &holder);
+            if amount > 0 {
+                total = total
+                    .checked_add(amount)
+                    .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidMigration));
+                balances.push_back(VaultBalance {
+                    holder: holder.clone(),
+                    amount,
+                });
+                accounts = accounts.saturating_add(1);
+            }
+        }
+        let token_client = token::TokenClient::new(&env, &cfg.asset);
+        if token_client.balance(&env.current_contract_address()) != total {
+            panic_with_error!(&env, VaultError::InvalidMigration);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::MigratedTo, &new_vault);
+        for entry in balances.iter() {
+            set_balance(&env, &entry.holder, 0);
+        }
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        if total > 0 {
+            token_client.transfer(&env.current_contract_address(), &new_vault, &total);
+        }
+        let migration = VaultMigration {
+            from: env.current_contract_address(),
+            ledger: cfg.ledger,
+            asset: cfg.asset,
+            min_bps: cfg.min_bps,
+            max_age: cfg.max_age,
+            min_tier: cfg.min_tier,
+            balances,
+        };
+        VaultMigrationClient::new(&env, &new_vault)
+            .import_migration(&env.current_contract_address(), &migration);
+        VaultMigrated {
+            new_vault,
+            total,
+            accounts,
+        }
+        .publish(&env);
+    }
+
+    /// Accept a migration from `from_vault`. Authorised by the ledger admin
+    /// and by the calling vault, and only once per destination vault.
+    pub fn import_migration(env: Env, from_vault: Address, migration: VaultMigration) {
+        let cfg = config(&env);
+        CoverageLedgerClient::new(&env, &cfg.ledger)
+            .admin()
+            .require_auth();
+        from_vault.require_auth();
+        if env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::MigratedFrom)
+            .is_some()
+        {
+            panic_with_error!(&env, VaultError::Migrated);
+        }
+        if from_vault == env.current_contract_address()
+            || migration.from != from_vault
+            || migration.ledger != cfg.ledger
+            || migration.asset != cfg.asset
+            || migration.min_bps != cfg.min_bps
+            || migration.max_age != cfg.max_age
+            || migration.min_tier != cfg.min_tier
+        {
+            panic_with_error!(&env, VaultError::InvalidMigration);
+        }
+        let mut total: i128 = 0;
+        let mut accounts: u32 = 0;
+        for entry in migration.balances.iter() {
+            if entry.amount <= 0 {
+                panic_with_error!(&env, VaultError::InvalidMigration);
+            }
+            total = total
+                .checked_add(entry.amount)
+                .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidMigration));
+            accounts = accounts.saturating_add(1);
+        }
+        let token_client = token::TokenClient::new(&env, &cfg.asset);
+        if token_client.balance(&env.current_contract_address()) < total {
+            panic_with_error!(&env, VaultError::InvalidMigration);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::MigratedFrom, &from_vault);
+        for entry in migration.balances.iter() {
+            let current = balance_of(&env, &entry.holder);
+            let new_balance = current
+                .checked_add(entry.amount)
+                .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidMigration));
+            set_balance(&env, &entry.holder, new_balance);
+        }
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        MigrationImported {
+            from_vault,
+            total,
+            accounts,
+        }
+        .publish(&env);
     }
 }
 
