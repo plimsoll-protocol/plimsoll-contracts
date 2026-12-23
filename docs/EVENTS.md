@@ -143,6 +143,25 @@ testnet example yet.
 Raised by `set_issuer_delegate` with `None`. The cleared delegate can no longer
 post for `sac`, and its issuer-signed figures stop counting. No testnet example
 yet.
+### `reserve_amended`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_amended` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `amount` | `i128` |
+| data | `previous_amount` | `i128` |
+| data | `as_of` | `u64` |
+| data | `reporter` | `Address` (account) |
+| data | `doc_hash` | `BytesN<32>` |
+| data | `doc_uri` | `String` (at most 256 characters) |
+
+Raised by `amend_report` when a reporter corrects their own report within
+`REPORT_AMENDMENT_WINDOW_SECS` of posting it. `as_of` and `posted_at` keep the
+original values so freshness and the window are unchanged; `previous_amount`
+records the figure that was replaced. No testnet example yet.
+
 ### `reserve_retracted`
 
 | | Name | Type |
@@ -330,6 +349,16 @@ entry without a separate event; treat `reporter_revoked` as clearing it.
 | --- | --- | --- |
 | topic 0 | `reporter_revoked` | `Symbol` |
 | topic 1 | `reporter` | `Address` (account) |
+
+### `probation_period_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `probation_period_set` | `Symbol` |
+| data | `period_secs` | `u64` |
+
+Raised by reporter-registry `set_probation_period` when the admin sets the
+probation window for newly registered reporters. Zero disables probation.
 
 ### `stake_changed`
 
