@@ -71,6 +71,74 @@
       }
     },
     {
+      "name": "report_disputed",
+      "topics": [
+        "report_disputed",
+        "<contract>",
+        1700000000
+      ],
+      "data": {
+        "bond": 50000000,
+        "disputer": "<account>",
+        "hold_until_ledger": 18280
+      }
+    },
+    {
+      "name": "dispute_bond_settled",
+      "topics": [
+        "dispute_bond_settled",
+        "<contract>",
+        1700000000
+      ],
+      "data": {
+        "amount": 50000000,
+        "disputer": "<account>",
+        "refunded": "False"
+      }
+    },
+    {
+      "name": "dispute_resolved",
+      "topics": [
+        "dispute_resolved",
+        "<contract>",
+        1700000000
+      ],
+      "data": {}
+    },
+    {
+      "name": "subscription_config_set",
+      "topics": [
+        "subscription_config_set"
+      ],
+      "data": {
+        "fee": 10000000,
+        "period": 86400,
+        "token": "<contract>"
+      }
+    },
+    {
+      "name": "watcher_subscribed",
+      "topics": [
+        "watcher_subscribed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700086400,
+        "fee": 10000000
+      }
+    },
+    {
+      "name": "subscription_renewed",
+      "topics": [
+        "subscription_renewed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700172801,
+        "fee": 10000000
+      }
+    },
+    {
       "name": "native_supply_enabled",
       "topics": [
         "native_supply_enabled",

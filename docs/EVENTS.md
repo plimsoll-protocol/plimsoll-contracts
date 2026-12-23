@@ -574,6 +574,89 @@ stellar events --network testnet \
   --topic 'AAAADwAAAA5yZXNlcnZlX3Bvc3RlZAAA,*,AAAAAwAAAAM='
 ```
 
+## Dispute bond and watcher subscription events
+
+These are the shapes `coverage-ledger` actually publishes for disputes and
+subscriptions; the indexer decodes them by topic position and data key.
+
+### `report_disputed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_disputed` | `Symbol` |
+| topic 1 | `sac` | `Address` |
+| topic 2 | `as_of` | `u64` |
+| data | `disputer` | `Address` |
+| data | `hold_until_ledger` | `u32` |
+| data | `bond` | `i128` |
+
+Raised by `dispute_report` once the freeze is recorded and any bond has been
+locked. `bond` is the amount taken from the disputer in the disputed asset's
+smallest units; it is `0` when `DisputeBond` is `0`.
+
+### `dispute_bond_settled`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `dispute_bond_settled` | `Symbol` |
+| topic 1 | `sac` | `Address` |
+| topic 2 | `as_of` | `u64` |
+| data | `disputer` | `Address` |
+| data | `amount` | `i128` |
+| data | `refunded` | `bool` |
+
+Raised by `resolve_dispute` before `dispute_resolved`, after the bond has been
+paid out. `refunded` is `true` when the stake went back to the disputer and
+`false` when it was forfeited to the admin account. `amount` is `0` when the
+dispute carried no bond.
+
+### `dispute_resolved`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `dispute_resolved` | `Symbol` |
+| topic 1 | `sac` | `Address` |
+| topic 2 | `as_of` | `u64` |
+
+No data map. Raised by `resolve_dispute` when the freeze is lifted and the
+report counts again.
+
+### `subscription_config_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `subscription_config_set` | `Symbol` |
+| data | `token` | `Address` |
+| data | `fee` | `i128` |
+| data | `period` | `u64` |
+
+Raised by `set_subscription_config` when the admin enables or changes watcher
+subscriptions.
+
+### `watcher_subscribed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `watcher_subscribed` | `Symbol` |
+| topic 1 | `watcher` | `Address` |
+| data | `fee` | `i128` |
+| data | `expires_at` | `u64` |
+
+Raised by `subscribe_watcher` after the fee is collected and the expiry is
+stored. `expires_at` is a ledger timestamp.
+
+### `subscription_renewed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `subscription_renewed` | `Symbol` |
+| topic 1 | `watcher` | `Address` |
+| data | `fee` | `i128` |
+| data | `expires_at` | `u64` |
+
+Raised by `renew_subscription` when an expired subscription is paid for again.
+`expires_at` is a ledger timestamp.
+
 ## Snapshot tests
 
 The shape of every event above is pinned by
