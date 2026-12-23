@@ -4,9 +4,10 @@
 #![no_std]
 
 use plimsoll_types::{
-    coverage_bps, AssetRecord, Coverage, PendingUpgrade, RegistryClient, ReserveReport, Role,
-    SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS,
-    MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    coverage_bps, AssetRecord, Coverage, CoverageSnapshot, PendingUpgrade, RegistryClient,
+    ReserveReport, Role, SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
@@ -37,6 +38,8 @@ enum DataKey {
     ReportBy(Address, Tier, Address),
     /// Reporters with a `ReportBy` entry at (sac, tier), in first-post order.
     Reporters(Address, Tier),
+    /// The latest frozen coverage view for an asset.
+    Snapshot(Address),
 }
 
 #[contracterror]
@@ -58,6 +61,7 @@ pub enum LedgerError {
     TooManyReporters = 13,
     UpgradeNotProposed = 14,
     UpgradeDelayNotElapsed = 15,
+    NoCoverage = 16,
 }
 
 #[contractevent]
@@ -92,6 +96,17 @@ pub struct ReservePosted {
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
     pub doc_uri: String,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageSnapshotted {
+    #[topic]
+    pub sac: Address,
+    pub min_tier: Tier,
+    pub coverage: Coverage,
+    pub ledger: u32,
+    pub timestamp: u64,
 }
 
 #[contractevent]
@@ -564,6 +579,39 @@ impl CoverageLedger {
         let now = env.ledger().timestamp();
         let fresh = |t: u64| now.saturating_sub(t) <= max_age;
         fresh(coverage.supply_timestamp) && fresh(coverage.report_as_of) && coverage.bps >= min_bps
+    }
+
+    /// Freeze the current coverage view for `sac` at `min_tier` on-chain.
+    /// The stored snapshot is not recomputed when supply or reports change.
+    pub fn snapshot_coverage(env: Env, sac: Address, min_tier: Tier) -> CoverageSnapshot {
+        require_listed(&env, &sac);
+        let coverage = match Self::coverage(env.clone(), sac.clone(), min_tier) {
+            Some(coverage) => coverage,
+            None => panic_with_error!(&env, LedgerError::NoCoverage),
+        };
+        let snapshot = CoverageSnapshot {
+            sac: sac.clone(),
+            min_tier,
+            coverage: coverage.clone(),
+            ledger: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        };
+        write_persistent(&env, &DataKey::Snapshot(sac.clone()), &snapshot);
+        bump_instance(&env);
+        CoverageSnapshotted {
+            sac,
+            min_tier,
+            coverage,
+            ledger: snapshot.ledger,
+            timestamp: snapshot.timestamp,
+        }
+        .publish(&env);
+        snapshot
+    }
+
+    /// The latest frozen coverage snapshot for `sac`, if any.
+    pub fn get_snapshot(env: Env, sac: Address) -> Option<CoverageSnapshot> {
+        read_persistent(&env, &DataKey::Snapshot(sac))
     }
 
     pub fn transfer_admin(env: Env, new_admin: Address) {

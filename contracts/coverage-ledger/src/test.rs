@@ -1032,6 +1032,72 @@ fn a_reporter_whose_role_changes_starts_a_new_entry_at_the_new_tier() {
     );
 }
 
+// ---- coverage snapshots (#305) -------------------------------------------
+
+#[test]
+fn snapshot_freezes_the_current_coverage_view() {
+    let f = listed();
+    supply(&f, 100 * UNIT);
+    post(&f, &f.issuer, 120 * UNIT, T0 - 10);
+    let snapshot = f.ledger.snapshot_coverage(&f.sac, &Tier::IssuerSigned);
+    assert_eq!(snapshot.sac, f.sac);
+    assert_eq!(snapshot.min_tier, Tier::IssuerSigned);
+    assert_eq!(snapshot.ledger, f.env.ledger().sequence());
+    assert_eq!(snapshot.timestamp, T0);
+    let frozen = snapshot.coverage.clone();
+    assert_eq!(frozen.bps, 12_000);
+    assert_eq!(f.ledger.get_snapshot(&f.sac), Some(snapshot));
+
+    // A later report changes the live view, not the frozen snapshot.
+    post(&f, &f.issuer, 50 * UNIT, T0);
+    assert_eq!(f.ledger.get_snapshot(&f.sac).unwrap().coverage.bps, 12_000);
+    assert_eq!(
+        f.ledger.coverage(&f.sac, &Tier::IssuerSigned).unwrap().bps,
+        5_000
+    );
+
+    f.ledger.snapshot_coverage(&f.sac, &Tier::IssuerSigned);
+    let topics = last_ledger_topics(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "coverage_snapshotted")
+    );
+    assert_eq!(
+        Address::try_from_val(&f.env, &topics.get(1).unwrap()).unwrap(),
+        f.sac
+    );
+}
+
+#[test]
+fn snapshot_without_a_coverage_view_fails() {
+    let f = listed();
+    let res = f.ledger.try_snapshot_coverage(&f.sac, &Tier::AuditorSigned);
+    assert_eq!(res, Err(Ok(LedgerError::NoCoverage.into())));
+    assert_eq!(f.ledger.get_snapshot(&f.sac), None);
+}
+
+#[test]
+fn a_later_snapshot_replaces_the_stored_one() {
+    let f = listed();
+    supply(&f, 100 * UNIT);
+    post(&f, &f.issuer, 100 * UNIT, T0 - 10);
+    let first = f.ledger.snapshot_coverage(&f.sac, &Tier::IssuerSigned);
+    assert_eq!(first.coverage.bps, 10_000);
+
+    post(&f, &f.issuer, 80 * UNIT, T0);
+    let second = f.ledger.snapshot_coverage(&f.sac, &Tier::IssuerSigned);
+    assert_eq!(second.coverage.bps, 8_000);
+    assert_eq!(f.ledger.get_snapshot(&f.sac), Some(second));
+}
+
+#[test]
+fn snapshot_of_an_unlisted_asset_fails() {
+    let f = setup();
+    let res = f.ledger.try_snapshot_coverage(&f.sac, &Tier::IssuerSigned);
+    assert_eq!(res, Err(Ok(LedgerError::AssetNotListed.into())));
+    assert_eq!(f.ledger.get_snapshot(&f.sac), None);
+}
+
 // ---- v0.1 storage migration ----------------------------------------------
 
 /// Write a report the way the v0.1 ledger stored it: one per tier.
@@ -1290,6 +1356,9 @@ fn reinstating_a_reporter_restores_its_report() {
     post(&f, &f.auditor, 100 * UNIT, T0);
     f.registry.revoke(&f.auditor);
     assert_eq!(f.ledger.coverage(&f.sac, &Tier::AuditorSigned), None);
+    f.env.ledger().set_sequence_number(
+        f.env.ledger().sequence() + plimsoll_types::RE_REGISTER_COOLDOWN_LEDGERS,
+    );
     f.registry.set_reporter(
         &f.auditor,
         &Role::Auditor,
@@ -1319,6 +1388,9 @@ fn a_revoked_reporters_slot_is_reclaimed_when_the_tier_is_full() {
     assert!(reports.iter().any(|r| r.reporter == newcomer));
     // The reclaimed report is gone, not just hidden: reinstating its reporter
     // does not bring it back.
+    f.env.ledger().set_sequence_number(
+        f.env.ledger().sequence() + plimsoll_types::RE_REGISTER_COOLDOWN_LEDGERS,
+    );
     f.registry.set_reporter(
         &auditors[1],
         &Role::Auditor,
@@ -1349,6 +1421,9 @@ fn a_revoked_reporters_slot_is_kept_while_the_tier_has_room() {
     let second = add_reporter(&f, Role::Auditor);
     post(&f, &second, UNIT, T0);
     // Reinstated before anyone needed the slot: the old report is still there.
+    f.env.ledger().set_sequence_number(
+        f.env.ledger().sequence() + plimsoll_types::RE_REGISTER_COOLDOWN_LEDGERS,
+    );
     f.registry.set_reporter(
         &f.auditor,
         &Role::Auditor,
