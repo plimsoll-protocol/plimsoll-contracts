@@ -4,7 +4,8 @@
 
 use plimsoll_types::{
     PendingUpgrade, ReporterInfo, Role, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, RE_REGISTER_COOLDOWN_LEDGERS,
+    UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, Address,
@@ -18,6 +19,7 @@ const MAX_NAME_LEN: u32 = 64;
 enum DataKey {
     Admin,
     Reporter(Address),
+    Revoked(Address),
     PendingUpgrade,
 }
 
@@ -29,6 +31,7 @@ pub enum RegistryError {
     InvalidName = 2,
     UpgradeNotProposed = 3,
     UpgradeDelayNotElapsed = 4,
+    CooldownActive = 5,
 }
 
 #[contractevent]
@@ -114,12 +117,25 @@ impl ReporterRegistry {
             panic_with_error!(&env, RegistryError::InvalidName);
         }
         let key = DataKey::Reporter(reporter.clone());
-        let added_at = env
-            .storage()
-            .persistent()
-            .get::<_, ReporterInfo>(&key)
-            .map(|existing| existing.added_at)
-            .unwrap_or_else(|| env.ledger().timestamp());
+        let added_at = match env.storage().persistent().get::<_, ReporterInfo>(&key) {
+            Some(existing) => existing.added_at,
+            None => {
+                let revoked_key = DataKey::Revoked(reporter.clone());
+                if let Some(revoked_at) = env.storage().persistent().get::<_, u32>(&revoked_key) {
+                    env.storage().persistent().extend_ttl(
+                        &revoked_key,
+                        PERSISTENT_THRESHOLD,
+                        PERSISTENT_EXTEND_TO,
+                    );
+                    let ready_at = revoked_at.saturating_add(RE_REGISTER_COOLDOWN_LEDGERS);
+                    if env.ledger().sequence() < ready_at {
+                        panic_with_error!(&env, RegistryError::CooldownActive);
+                    }
+                    env.storage().persistent().remove(&revoked_key);
+                }
+                env.ledger().timestamp()
+            }
+        };
         let info = ReporterInfo {
             role,
             name: name.clone(),
@@ -145,6 +161,15 @@ impl ReporterRegistry {
             panic_with_error!(&env, RegistryError::ReporterNotFound);
         }
         env.storage().persistent().remove(&key);
+        let revoked_key = DataKey::Revoked(reporter.clone());
+        env.storage()
+            .persistent()
+            .set(&revoked_key, &env.ledger().sequence());
+        env.storage().persistent().extend_ttl(
+            &revoked_key,
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
         bump_instance(&env);
         ReporterRevoked { reporter }.publish(&env);
     }

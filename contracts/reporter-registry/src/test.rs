@@ -158,10 +158,61 @@ fn revoke_then_re_add_resets_added_at() {
     let first_added = client.get_reporter(&who).unwrap().added_at;
     env.ledger().set_timestamp(1_800_000_000);
     client.revoke(&who);
+    env.ledger()
+        .set_sequence_number(1_000 + RE_REGISTER_COOLDOWN_LEDGERS);
     client.set_reporter(&who, &Role::Transcriber, &String::from_str(&env, "second"));
     let second_added = client.get_reporter(&who).unwrap().added_at;
     assert_eq!(second_added, 1_800_000_000);
     assert_ne!(second_added, first_added);
+}
+
+#[test]
+fn re_registering_during_cooldown_fails() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(1_000);
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    client.revoke(&who);
+    env.ledger()
+        .set_sequence_number(1_000 + RE_REGISTER_COOLDOWN_LEDGERS - 1);
+    let res = client.try_set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    assert_eq!(res, Err(Ok(RegistryError::CooldownActive.into())));
+    assert_eq!(client.role_of(&who), None);
+}
+
+#[test]
+fn re_registering_at_cooldown_boundary_succeeds() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(1_000);
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    client.revoke(&who);
+    env.ledger()
+        .set_sequence_number(1_000 + RE_REGISTER_COOLDOWN_LEDGERS);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    assert_eq!(client.role_of(&who), Some(Role::Auditor));
+    // The revocation marker is cleared, so a later revoke starts a fresh
+    // cooldown instead of reusing this one.
+    client.revoke(&who);
+    env.ledger()
+        .set_sequence_number(1_000 + RE_REGISTER_COOLDOWN_LEDGERS + 1);
+    let res = client.try_set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    assert_eq!(res, Err(Ok(RegistryError::CooldownActive.into())));
+}
+
+#[test]
+fn changing_an_active_reporters_role_ignores_cooldown() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(1_000);
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    client.revoke(&who);
+    env.ledger()
+        .set_sequence_number(1_000 + RE_REGISTER_COOLDOWN_LEDGERS);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    // Active, so a role change is allowed immediately.
+    client.set_reporter(&who, &Role::Transcriber, &String::from_str(&env, "b"));
+    assert_eq!(client.role_of(&who), Some(Role::Transcriber));
 }
 
 #[test]
