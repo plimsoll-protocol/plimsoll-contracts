@@ -44,16 +44,6 @@ Testnet: PUSD was listed in
 with `code = "PUSD"` and
 `issuer = GBIE3ANCRVCBWETUZXWYKRMP27LQVJHX757XXAQUT3LYHVTNFPPPXEY4`.
 
-### `asset_delisted`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `asset_delisted` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-
-No data map. Raised once per listed asset actually removed by `batch_delist`;
-unlisted addresses passed in the batch are skipped without emitting an event.
-
 ### `supply_posted`
 
 | | Name | Type |
@@ -108,9 +98,8 @@ The first supply post on testnet was
 | data | `doc_uri` | `String` (at most 256 characters) |
 
 The tier is a topic, so a reader can subscribe to auditor-signed reports alone.
-The contract decides the tier from who signed: the asset's own issuer account
-or the delegate it appointed, a registered auditor, or a registered
-transcriber. `as_of` is the date the
+The contract decides the tier from who signed: the asset's own issuer account,
+a registered auditor, or a registered transcriber. `as_of` is the date the
 reserve figure describes, which is what freshness is judged on; the ledger
 timestamp when it was posted is stored on chain as `posted_at` but is not in the
 event.
@@ -120,43 +109,22 @@ Testnet, issuer-signed, 10,200,000 PUSD as of 2026-10-05:
 Auditor-signed, 10,150,000 as of 2026-10-04:
 [`b434db8d…`](https://stellar.expert/explorer/testnet/tx/b434db8d240502176ef22f066a1d16ad3e9a4e9c35a283d0e2837bede3a811ce).
 
-### `issuer_delegate_set`
+### `coverage_snapshotted`
 
 | | Name | Type |
 | --- | --- | --- |
-| topic 0 | `issuer_delegate_set` | `Symbol` |
+| topic 0 | `coverage_snapshotted` | `Symbol` |
 | topic 1 | `sac` | `Address` (contract) |
-| data | `delegate` | `Address` |
+| data | `min_tier` | `Tier` (`u32`) |
+| data | `coverage` | `Coverage` |
+| data | `ledger` | `u32` |
+| data | `timestamp` | `u64` |
 
-Raised by `set_issuer_delegate` with `Some(delegate)`, which the asset's
-issuer must authorise. From then on `delegate` posts at `IssuerSigned` for
-`sac`, and a previous delegate's issuer-signed figures stop counting. No
-testnet example yet.
-
-### `issuer_delegate_cleared`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `issuer_delegate_cleared` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-
-Raised by `set_issuer_delegate` with `None`. The cleared delegate can no longer
-post for `sac`, and its issuer-signed figures stop counting. No testnet example
-yet.
-### `reserve_retracted`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reserve_retracted` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-| topic 2 | `tier` | `Tier` (`u32`) |
-| data | `reporter` | `Address` (account) |
-| data | `as_of` | `u64` |
-
-Raised after the reporter's latest report at the resolved tier is removed.
-The reporter must be the one who posted that report. Events retain the
-retracted report's identity and effective date for off-chain history; the next
-qualifying report, if any, becomes eligible for coverage.
+Raised by `snapshot_coverage`, which freezes the current `coverage(sac,
+min_tier)` answer under `Snapshot(sac)`. A later call replaces the stored
+snapshot and emits a new event; the event series is the history. The call
+fails with `NoCoverage` when there is no supply snapshot or no qualifying
+report to freeze.
 
 ### `admin_transferred`
 
@@ -168,39 +136,6 @@ qualifying report, if any, becomes eligible for coverage.
 Raised by `transfer_admin`, which requires both the outgoing and incoming
 admin to authorise. No testnet example: admin has never been transferred on the
 demo deployment.
-
-### `paused`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `paused` | `Symbol` |
-| data | `by` | `Address` (account) |
-
-Raised by `pause()` after the flag is set. The ledger stops recording figures
-and `is_covered` raises `Paused`; see [SPEC.md](SPEC.md#emergency-pause).
-Idempotent: calling `pause()` while already paused still emits the event, so a
-watcher sees the admin asserting the state either way.
-
-### `unpaused`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `unpaused` | `Symbol` |
-| data | `by` | `Address` (account) |
-
-Raised by `unpause()` after the flag is cleared.
-
-### `native_supply_enabled`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `native_supply_enabled` | `Symbol` |
-| topic 1 | `sac` | `Address` (contract) |
-| data | `token` | `Address` (contract) |
-
-Raised by `enable_native_supply`, which opts an asset in to reading supply
-from a SEP-41 token's `total_supply()` instead of the posted snapshot. The
-snapshot is kept and is used again if the token call fails.
 
 ### `upgrade_proposed`
 
@@ -249,9 +184,6 @@ No data map. Raised by `cancel_upgrade`, which clears the pending proposal.
 
 Raised both when a reporter is first registered and when its role or name
 changes, so a reader should treat it as an upsert keyed on `reporter`.
-`set_reporter` raises one; `batch_register` raises one per entry, in entry
-order, so a reader sees the same events whether the admin onboarded reporters
-one at a time or in one transaction.
 
 Testnet: the indexer's supply poster was registered in
 [`f4681dc3…`](https://stellar.expert/explorer/testnet/tx/f4681dc3ea065f770a1e715f1f43ae08171e40ef9cb6228c791d12c45a5b1c34)
@@ -261,88 +193,12 @@ Testnet: the indexer's supply poster was registered in
 [`6f9bce5a…`](https://stellar.expert/explorer/testnet/tx/6f9bce5af1b52dc53058c3d172591a36cb3b4e1839c726a56aca0a83ae3fd4ee)
 (`role = 2`).
 
-### `stake_requirement_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `stake_requirement_set` | `Symbol` |
-| topic 1 | `stake_asset` | `Address` (contract) |
-| data | `min_stake_stroops` | `i128` |
-
-Raised by `set_stake_requirement` whenever the admin changes the XLM SAC or
-minimum balance. Consumers should treat the event as the latest configured
-balance requirement; it does not represent XLM held by the registry.
-### `reporter_registration_proposed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_registration_proposed` | `Symbol` |
-| topic 1 | `reporter` | `Address` (account) |
-| data | `role` | `Role` (`u32`) |
-| data | `name` | `String` |
-| data | `expires_at_ledger` | `u32` |
-
-Raised by `register_reporter` when the admin creates a pending reporter entry.
-The reporter is not active until `confirm_registration` is called before
-`expires_at_ledger`.
-
-### `reporter_registration_confirmed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_registration_confirmed` | `Symbol` |
-| topic 1 | `reporter` | `Address` (account) |
-| data | `role` | `Role` (`u32`) |
-| data | `name` | `String` |
-
-Raised by `confirm_registration` when the reporter accepts their pending
-registration within the confirmation window.
-
-### `reporter_registration_expired`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_registration_expired` | `Symbol` |
-| topic 1 | `reporter` | `Address` (account) |
-
-No data map. Raised by `cleanup_expired_registration` when an expired pending
-entry is removed.
-
-### `reporter_metadata_updated`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_metadata_updated` | `Symbol` |
-| topic 1 | `reporter` | `Address` (account) |
-| data | `name` | `Option<Symbol>` |
-| data | `website_uri` | `Option<String>` |
-| data | `contact_hash` | `Option<Bytes>` |
-
-Raised by `update_reporter_metadata` when a registered reporter replaces their
-optional public metadata. An absent field is encoded as ScVal void, so a reader
-must treat "no key" and "void" as the same thing. The preimage of
-`contact_hash` is never published on-chain. `revoke` removes the metadata
-entry without a separate event; treat `reporter_revoked` as clearing it.
-
 ### `reporter_revoked`
 
 | | Name | Type |
 | --- | --- | --- |
 | topic 0 | `reporter_revoked` | `Symbol` |
 | topic 1 | `reporter` | `Address` (account) |
-
-### `stake_changed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `stake_changed` | `Symbol` |
-| topic 1 | `reporter` | `Address` (account) |
-| data | `old_stake` | `i128` |
-| data | `new_stake` | `i128` |
-
-Raised by `top_up_stake` and `reduce_stake` whenever a reporter's tracked stake
-is updated, and by `revoke` (with `new_stake = 0`) if the revoked reporter held
-a positive tracked stake.
 
 No data map. Revocation does not delete the reports a reporter already posted,
 but from that transaction on the coverage ledger stops counting them:
@@ -353,50 +209,6 @@ reader that wants to mirror `coverage` should do the same as the contract and
 treat the reporter's reports as inactive from this event until a later
 `reporter_set` gives the role back. The indexer leaves the history in place. No
 testnet example: nothing has been revoked on the demo deployment.
-
-### `max_reporters_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `max_reporters_set` | `Symbol` |
-| topic 1 | `max` | `u32` |
-
-No data map. Raised by `set_max_reporters` with the new registry-level cap on
-how many reporters one asset may hold. The cap itself is a view: read
-`max_reporters()` for the value in force, including the default of 20 that no
-event reports.
-### `dispute_quorum_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `dispute_quorum_set` | `Symbol` |
-| data | `quorum` | `u32` |
-
-Raised by `set_dispute_quorum` when the admin updates the number of distinct
-watchers required to reject a disputed report.
-
-### `report_disputed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `report_disputed` | `Symbol` |
-| topic 1 | `report_id` | `BytesN<32>` |
-| data | `watcher` | `Address` |
-| data | `dispute_count` | `u32` |
-
-Raised by `dispute_report` whenever a watcher records a new dispute against
-`report_id`.
-
-### `report_rejected`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `report_rejected` | `Symbol` |
-| topic 1 | `report_id` | `BytesN<32>` |
-| data | `dispute_count` | `u32` |
-
-Raised by `dispute_report` immediately after `report_disputed` when
-`dispute_count` reaches `dispute_quorum`.
 
 ### `admin_transferred`
 
@@ -424,35 +236,12 @@ ingest its events.
 | topic 0 | `deposited` | `Symbol` |
 | topic 1 | `from` | `Address` |
 | data | `amount` | `i128` |
-| data | `balance_after` | `i128` |
 
 Raised only after `is_covered` returned true, which is the point of the example:
 a deposit of an under-backed asset never reaches this event.
 
 Testnet:
 [`f86eecaa…`](https://stellar.expert/explorer/testnet/tx/f86eecaa2eb6252bd4e79708966fc510573b8a9878771641b8f8b514d2804b5b).
-
-### `coverage_dropped`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `coverage_dropped` | `Symbol` |
-| topic 1 | `asset` | `Address` (contract) |
-
-No data map. Raised by `deposit` after its own `deposited` event, when a
-second `is_covered` call, made once the deposit is recorded, answers `false`
-with the vault's stored config. The gate that let the deposit through asked
-the same question before the transfer, and a deposit writes no supply snapshot
-and no report, so on the ledger described in [SPEC.md](SPEC.md) the two
-answers agree and this event is not published. It appears when the ledger's
-answer changes between the two reads, which is the case a keeper watching the
-vault needs in order to restate reserves; subscribe by topic and filter on
-`contract_id` when several vaults share an asset.
-
-A refused deposit publishes nothing at all: the `NotCovered` error rolls the
-transaction back, and a rolled-back transaction keeps no events, so this is
-the only vault event a keeper can learn a drop from. No testnet example: no
-deposit has been made while coverage was failing.
 
 ### `withdrawn`
 
@@ -461,66 +250,33 @@ deposit has been made while coverage was failing.
 | topic 0 | `withdrawn` | `Symbol` |
 | topic 1 | `to` | `Address` |
 | data | `amount` | `i128` |
-| data | `balance_after` | `i128` |
 
-Withdrawal is not gated on coverage. Amounts above the configured threshold
-also require the vault's secondary approver. No testnet example yet.
-Raised when a queued withdrawal is executed. Withdrawal is not gated on
-coverage: a depositor can always leave once any configured delay has elapsed.
-No testnet example yet.
+Withdrawal is not gated on coverage: a depositor can always leave. No testnet
+example yet.
 
-### `withdrawal_queued`
+### `vault_migrated`
 
 | | Name | Type |
 | --- | --- | --- |
-| topic 0 | `withdrawal_queued` | `Symbol` |
-| topic 1 | `to` | `Address` |
-| data | `amount` | `i128` |
-| data | `available_at` | `u64` |
+| topic 0 | `vault_migrated` | `Symbol` |
+| topic 1 | `new_vault` | `Address` (contract) |
+| data | `total` | `i128` |
+| data | `accounts` | `u32` |
 
-Raised by `request_withdraw` after the request is stored. A new request for the
-same address replaces the previous request and restarts the delay; changing the
-configured delay does not affect a request already queued.
+Raised by `migrate` on the old vault after its balances and tokens move to
+`new_vault`. The old vault refuses deposits and withdrawals from then on.
 
-### `vault_admin_proposed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `vault_admin_proposed` | `Symbol` |
-| topic 1 | `new_admin` | `Address` |
-
-No data map. Raised by `propose_admin` when the current vault admin proposes a
-new admin address.
-
-### `vault_admin_transferred`
+### `migration_imported`
 
 | | Name | Type |
 | --- | --- | --- |
-| topic 0 | `vault_admin_transferred` | `Symbol` |
-| topic 1 | `old_admin` | `Address` |
-| topic 2 | `new_admin` | `Address` |
+| topic 0 | `migration_imported` | `Symbol` |
+| topic 1 | `from_vault` | `Address` (contract) |
+| data | `total` | `i128` |
+| data | `accounts` | `u32` |
 
-No data map. Raised by `accept_admin` when the proposed admin accepts the role.
-
-### `vault_admin_proposed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `vault_admin_proposed` | `Symbol` |
-| topic 1 | `new_admin` | `Address` |
-
-No data map. Raised by `propose_admin` when the current vault admin proposes a
-new admin address.
-
-### `vault_admin_transferred`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `vault_admin_transferred` | `Symbol` |
-| topic 1 | `old_admin` | `Address` |
-| topic 2 | `new_admin` | `Address` |
-
-No data map. Raised by `accept_admin` when the proposed admin accepts the role.
+Raised by `import_migration` on the destination vault after it accepts the
+old vault's config and balances. Each vault imports at most once.
 
 ## Reading these events
 
@@ -547,18 +303,11 @@ pasted:
 | `supply_posted` | `AAAADwAAAA1zdXBwbHlfcG9zdGVkAAAA` |
 | `reserve_posted` | `AAAADwAAAA5yZXNlcnZlX3Bvc3RlZAAA` |
 | `reporter_set` | `AAAADwAAAAxyZXBvcnRlcl9zZXQ=` |
-| `stake_requirement_set` | `AAAADwAAABVzdGFrZV9yZXF1aXJlbWVudF9zZXQ=` |
-
-| `reporter_metadata_updated` | `AAAADwAAABlyZXBvcnRlcl9tZXRhZGF0YV91cGRhdGVk` |
 | `reporter_revoked` | `AAAADwAAABByZXBvcnRlcl9yZXZva2Vk` |
-| `max_reporters_set` | `AAAADwAAABFtYXhfcmVwb3J0ZXJzX3NldA==` |
 | `admin_transferred` | `AAAADwAAABFhZG1pbl90cmFuc2ZlcnJlZAAAAA==` |
 | `upgrade_proposed` | `AAAADwAAABB1cGdyYWRlX3Byb3Bvc2Vk` |
 | `upgrade_executed` | `AAAADwAAABB1cGdyYWRlX2V4ZWN1dGVk` |
 | `upgrade_cancelled` | `AAAADwAAABF1cGdyYWRlX2NhbmNlbGxlZA==` |
-| `paused` | `AAAADwAAAAZwYXVzZWQAAA==` |
-| `unpaused` | `AAAADwAAAAh1bnBhdXNlZA==` |
-| `native_supply_enabled` | `AAAADwAAABVuYXRpdmVfc3VwcGx5X2VuYWJsZWQAAAA=` |
 
 ```bash
 # supply posts for any asset: name, then any sac
@@ -573,24 +322,3 @@ stellar events --network testnet \
   --start-ledger 5466000 --output json \
   --topic 'AAAADwAAAA5yZXNlcnZlX3Bvc3RlZAAA,*,AAAAAwAAAAM='
 ```
-
-## Snapshot tests
-
-The shape of every event above is pinned by
-[`tests/events`](../tests/events/tests/snapshots.rs). It drives the ledger and
-the vault through every event they can emit, normalises addresses, byte arrays
-and strings to type placeholders, and compares the resulting topics and data
-to the checked-in files under [`tests/snapshots`](snapshots). A change to an
-event name, a topic's position or type, a data key, or a field's type fails
-that test, which is what makes an unintentional event-schema change fail CI.
-
-When a change is intentional, update [SPEC.md](SPEC.md) and this file, then
-regenerate and review the snapshot:
-
-```bash
-UPDATE_SNAPSHOTS=1 cargo test -p plimsoll-event-snapshots
-```
-
-The snapshot records field **types and values that are not caller-specific**
-(numbers, symbols, the tier topic), not addresses or hashes, because those are
-random in the test host and are not part of the schema.

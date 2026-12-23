@@ -1,6 +1,6 @@
 #![no_main]
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient, LedgerError};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
 use libfuzzer_sys::fuzz_target;
 use plimsoll_types::{Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -69,9 +69,6 @@ fuzz_target!(|input: &[u8]| {
         1 => Tier::IssuerSigned,
         _ => Tier::AuditorSigned,
     };
-    if input.get(13).copied().unwrap_or_default() & 1 == 1 {
-        ledger.pause();
-    }
     let queried_sac = if input.get(14).copied().unwrap_or_default() & 1 == 1 {
         sac
     } else {
@@ -81,7 +78,6 @@ fuzz_target!(|input: &[u8]| {
     match ledger.try_is_covered(&queried_sac, &min_bps, &max_age, &min_tier) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => panic!("unexpected conversion failure: {error:?}"),
-        Err(Ok(error)) if error == LedgerError::Paused.into() => {}
         Err(Ok(error)) => panic!("unexpected ledger error: {error:?}"),
         Err(Err(error)) => panic!("unexpected invocation failure: {error:?}"),
     }
