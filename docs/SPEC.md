@@ -487,9 +487,17 @@ Records what was said, and answers coverage questions.
 | `RecentReports` | persistent | `Vec<RecentReport>`: the most recently posted reports across all assets, newest first, capped at 50 |
 | `Dispute(Address, u64)` | persistent | `DisputeRecord`: an active dispute keyed by `(sac, as_of)` |
 | `DisputeHold` | instance | `u32`: number of ledgers a disputed report is frozen for (default: `DAY_IN_LEDGERS`) |
+| `DisputeBond` | instance | `i128`: stake a disputer locks, in the disputed asset's smallest units (absent means `0`, no bond) |
+| `SubscriptionConfig` | instance | `SubscriptionConfig { token, fee, period }`: watcher subscription terms; absent means subscriptions are disabled |
+| `Subscription(Address)` | persistent | `SubscriptionRecord { expires_at }`: one watcher's paid subscription |
 
 `RecentReport` is a local `#[contracttype]` struct `{ sac: Address, report: ReserveReport }`.
-`DisputeRecord` is a local `#[contracttype]` struct `{ disputer: Address, hold_until_ledger: u32 }`.
+`DisputeRecord` is a local `#[contracttype]` struct
+`{ disputer: Address, hold_until_ledger: u32, bond: i128 }`. `bond` is the
+stake locked when the dispute opened, in the disputed asset's smallest units;
+it is zero when `DisputeBond` is zero.
+`SubscriptionConfig` is `{ token: Address, fee: i128, period: u64 }` and
+`SubscriptionRecord` is `{ expires_at: u64 }` (ledger timestamp).
 | `Alias(Address)` | persistent | `Address`: maps a deprecated asset SAC to its successor SAC |
 Every reporter keeps their own figure. Two auditors' reports coexist, and a
 transcriber who posts a later `as_of` adds a fresher figure without erasing
@@ -552,11 +560,19 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
 | `coverage_bps(sac: Address, max_age: u64)` | — | `Option<u128>` (basis-point coverage as u128; `None` when no live report or supply is within `max_age` seconds) | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
-| `dispute_report(watcher: Address, sac: Address, as_of: u64)` | watcher (must have `Role::Watcher`) | `()` | `AssetNotListed`, `NotAWatcher`, `AlreadyDisputed` | `report_disputed {sac, as_of} disputer, hold_until_ledger` |
+| `dispute_report(watcher: Address, sac: Address, as_of: u64)` | watcher (must have `Role::Watcher`) | `()` | `AssetNotListed`, `NotAWatcher`, `AlreadyDisputed`, `SubscriptionRequired`, `InsufficientBond` | `report_disputed {sac, as_of} disputer, hold_until_ledger, bond` |
 | `get_dispute_status(sac: Address, as_of: u64)` | — | `Option<DisputeRecord>` | — | — |
-| `resolve_dispute(sac: Address, as_of: u64)` | admin | `()` | `DisputeNotFound` | `dispute_resolved {sac, as_of}` |
+| `resolve_dispute(sac: Address, as_of: u64, upheld: bool)` | admin | `()` | `DisputeNotFound` | `dispute_bond_settled {sac, as_of} disputer, amount, refunded`, then `dispute_resolved {sac, as_of}` |
 | `set_dispute_hold(n: u32)` | admin | `()` | — | — |
 | `get_dispute_hold()` | — | `u32` | — | — |
+| `set_dispute_bond(amount: i128)` | admin | `()` | `InvalidAmount` | — |
+| `get_dispute_bond()` | — | `i128` | — | — |
+| `set_subscription_config(token: Address, fee: i128, period: u64)` | admin | `()` | `InvalidAmount` | `subscription_config_set token, fee, period` |
+| `get_subscription_config()` | — | `Option<SubscriptionConfig>` | — | — |
+| `subscribe_watcher(watcher: Address)` | watcher (must have `Role::Watcher`) | `u64` (expiry) | `SubscriptionNotConfigured`, `NotAWatcher`, `AlreadySubscribed`, `InsufficientSubscriptionFee` | `watcher_subscribed {watcher} fee, expires_at` |
+| `renew_subscription(watcher: Address)` | watcher | `u64` (expiry) | `SubscriptionNotConfigured`, `SubscriptionNotFound`, `AlreadySubscribed`, `InsufficientSubscriptionFee` | `subscription_renewed {watcher} fee, expires_at` |
+| `get_subscription(watcher: Address)` | — | `Option<SubscriptionRecord>` | — | — |
+| `is_subscribed(watcher: Address)` | — | `bool` (true only while unexpired) | — | — |
 | `can_post_report(reporter: Address, asset: Address)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `TooManyReporters` | — |
 | `get_all_reports(sac)` | — | `Vec<ReserveReport>` (live, non-expired counting reports, strongest tier first, capped at `MAX_ALL_REPORTS = 20`) | — | — |
 | `last_updated(asset: Address)` | — | `Option<u64>` (the ledger timestamp of the asset's most recent reserve post; `None` when unlisted or never reported) | — | — |
@@ -816,7 +832,13 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `FutureTimestamp = 9`, `StaleReport = 10`, `InvalidUri = 11`,
 `ImplausibleAmount = 12`, `TooManyReporters = 13`,
 `UpgradeNotProposed = 14`, `UpgradeDelayNotElapsed = 15`,
-`SelfAlias = 16`, `InsufficientStake = 17`.
+`NotAWatcher = 16`, `AlreadyDisputed = 17`, `DisputeNotFound = 18`,
+`InsufficientStake = 19`, `Paused = 20`, `LedgerTooOld = 21`,
+`NoReportToRetract = 22`, `TooManyReportersPerAsset = 23`,
+`UriTooShort = 24`, `SelfAlias = 25`, `InsufficientBond = 26`,
+`SubscriptionNotConfigured = 27`, `AlreadySubscribed = 28`,
+`InsufficientSubscriptionFee = 29`, `SubscriptionNotFound = 30`,
+`SubscriptionRequired = 31`.
 
 `ImplausibleAmount = 12`, `TooManyReporters = 13`, `UpgradeNotProposed = 14`,
 `UpgradeDelayNotElapsed = 15`, `SelfAlias = 16`, `Paused = 17`,
@@ -824,6 +846,53 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `TooManyReportersPerAsset = 20`.
 `LedgerTooOld = 18`, `NoReportToRetract = 19`, `UriTooShort = 20`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
+
+### Dispute bonds
+
+`dispute_report` can require a stake. `set_dispute_bond(amount)` sets it in the
+disputed asset's own smallest units; the default is zero, which keeps the
+pre-bond behaviour where a dispute is free. When the bond is above zero the
+watcher's tokens move into the ledger contract before the `Dispute` entry is
+written, so an under-funded watcher gets `InsufficientBond` and no dispute
+exists afterwards. The amount is recorded in `DisputeRecord.bond`, which is
+what settlement pays out.
+
+`resolve_dispute(sac, as_of, upheld)` is the only way a bond leaves the
+contract:
+
+| Outcome | `upheld` | Tokens |
+| --- | --- | --- |
+| Dispute upheld (the report was wrong) | `true` | the full bond returns to the disputer |
+| Dispute failed (the report stands) | `false` | the full bond is forfeited to the admin account |
+
+Settlement deletes the `Dispute` entry before paying out, so a second call for
+the same `(sac, as_of)` fails with `DisputeNotFound` and cannot pay twice. A
+duplicate `dispute_report` is refused before the bond is taken, so a repeated
+call cannot lock a second stake. Because the bond is denominated in the
+disputed asset, bond accounting never touches the subscription token.
+
+### Watcher subscriptions
+
+Subscriptions are opt-in. A deployment with no `SubscriptionConfig` behaves
+exactly as before: watchers pay nothing and `dispute_report` needs only
+`Role::Watcher`. `set_subscription_config(token, fee, period)` enables them and
+fixes the fee, the payment token and the length of one period in seconds.
+
+`subscribe_watcher(watcher)` requires the watcher's own authorization, the
+`Role::Watcher` role, and transfers `fee` from the watcher to the ledger
+contract once. It returns the expiry timestamp (`now + period`) and stores
+`Subscription(watcher) = { expires_at }`. A watcher whose subscription is still
+live is refused with `AlreadySubscribed`, so a double click cannot charge twice.
+A fee transfer that fails raises `InsufficientSubscriptionFee` and writes
+nothing.
+
+`is_subscribed` is true only while `expires_at` is in the future; an expired
+record stays in storage so the watcher can `renew_subscription` instead of
+subscribing from scratch. `renew_subscription` refuses a live subscription
+(`AlreadySubscribed`) and starts a fresh period from the current timestamp for
+a new fee. Once subscriptions are configured, `dispute_report` requires a live
+subscription and fails with `SubscriptionRequired` otherwise, so a watcher
+cannot skip the fee by disputing first.
 
 ### Emergency pause
 
@@ -1098,6 +1167,7 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 - Listing a Soroban-native SEP-41 token as an asset. Its supply can be read
   through `enable_native_supply`, but `list_asset` still accepts only a
   Stellar Asset Contract, because the issuer and code come from the SAC name.
-- On-chain dispute of supply figures. Watchers recompute off-chain; disputes
-  are tracked as an open issue.
+- On-chain dispute of supply figures. Watchers recompute off-chain and can
+  freeze a report with `dispute_report`; the correct figure still comes from a
+  new report, not from the dispute itself.
 - Zero-knowledge proof of individual holder inclusion.
