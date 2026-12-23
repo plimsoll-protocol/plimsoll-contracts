@@ -109,6 +109,23 @@ Testnet, issuer-signed, 10,200,000 PUSD as of 2026-10-05:
 Auditor-signed, 10,150,000 as of 2026-10-04:
 [`b434db8d…`](https://stellar.expert/explorer/testnet/tx/b434db8d240502176ef22f066a1d16ad3e9a4e9c35a283d0e2837bede3a811ce).
 
+### `coverage_snapshotted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `coverage_snapshotted` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `min_tier` | `Tier` (`u32`) |
+| data | `coverage` | `Coverage` |
+| data | `ledger` | `u32` |
+| data | `timestamp` | `u64` |
+
+Raised by `snapshot_coverage`, which freezes the current `coverage(sac,
+min_tier)` answer under `Snapshot(sac)`. A later call replaces the stored
+snapshot and emits a new event; the event series is the history. The call
+fails with `NoCoverage` when there is no supply snapshot or no qualifying
+report to freeze.
+
 ### `admin_transferred`
 
 | | Name | Type |
@@ -236,6 +253,30 @@ Testnet:
 
 Withdrawal is not gated on coverage: a depositor can always leave. No testnet
 example yet.
+
+### `vault_migrated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `vault_migrated` | `Symbol` |
+| topic 1 | `new_vault` | `Address` (contract) |
+| data | `total` | `i128` |
+| data | `accounts` | `u32` |
+
+Raised by `migrate` on the old vault after its balances and tokens move to
+`new_vault`. The old vault refuses deposits and withdrawals from then on.
+
+### `migration_imported`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `migration_imported` | `Symbol` |
+| topic 1 | `from_vault` | `Address` (contract) |
+| data | `total` | `i128` |
+| data | `accounts` | `u32` |
+
+Raised by `import_migration` on the destination vault after it accepts the
+old vault's config and balances. Each vault imports at most once.
 
 ## Reading these events
 

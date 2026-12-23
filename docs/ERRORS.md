@@ -50,9 +50,9 @@ codes as literal numbers, so a renumbering fails CI.
 | ---: | --- | --- | --- |
 | 1 | [`ReporterNotFound`](#1-reporternotfound) | [`NotAStellarAsset`](#1-notastellarasset) | [`InvalidAmount`](#1-invalidamount) |
 | 2 | [`InvalidName`](#2-invalidname) | [`AlreadyListed`](#2-alreadylisted) | [`NotCovered`](#2-notcovered) |
-| 3 | | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | |
-| 5 | | [`NotReporter`](#5-notreporter) | |
+| 3 | `UpgradeNotProposed` | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
+| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`Migrated`](#4-migrated) |
+| 5 | [`CooldownActive`](#5-cooldownactive) | [`NotReporter`](#5-notreporter) | [`InvalidMigration`](#5-invalidmigration) |
 | 6 | | [`InvalidAmount`](#6-invalidamount) | |
 | 7 | | [`FutureLedger`](#7-futureledger) | |
 | 8 | | [`StaleLedger`](#8-staleledger) | |
@@ -61,10 +61,13 @@ codes as literal numbers, so a renumbering fails CI.
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
 | 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
+| 14 | | `UpgradeNotProposed` | |
+| 15 | | `UpgradeDelayNotElapsed` | |
+| 16 | | [`NoCoverage`](#16-nocoverage) | |
 
 ## RegistryError
 
-Raised by `reporter-registry`. Both functions that can fail are admin-only,
+Raised by `reporter-registry`. Every function that can fail is admin-only,
 so these errors reach maintainers rather than end users.
 
 ### 1 `ReporterNotFound`
@@ -84,6 +87,16 @@ so these errors reach maintainers rather than end users.
   exceed it.
 - **Remedy:** Use a short, non-empty display name of 1 to 64 bytes.
 
+### 5 `CooldownActive`
+
+- **Raised by:** `set_reporter(reporter, role, name)`.
+- **Cause:** `reporter` was revoked in the last
+  `RE_REGISTER_COOLDOWN_LEDGERS` (17,280) ledgers, and the address has no
+  active entry. A role or name change on an active reporter is not blocked.
+- **Remedy:** Wait until the cooldown has elapsed, then register the address
+  again. Read the current ledger sequence and compare it with the ledger at
+  which the `reporter_revoked` event was emitted.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -94,6 +107,7 @@ when several apply the caller sees the first:
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
 | `post_reserve` | auth, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
+| `snapshot_coverage` | `AssetNotListed`, `NoCoverage` |
 
 ### 1 `NotAStellarAsset`
 
@@ -119,7 +133,7 @@ when several apply the caller sees the first:
 
 ### 3 `AssetNotListed`
 
-- **Raised by:** `post_supply`, `post_reserve`.
+- **Raised by:** `post_supply`, `post_reserve`, `snapshot_coverage`.
 - **Cause:** No asset record exists for `sac`.
 - **Remedy:** Call `list_asset(sac)` (anyone can), then post again. Check that
   `sac` is the asset's SAC address and not the issuer's account address.
@@ -225,6 +239,15 @@ when several apply the caller sees the first:
   `reporter-registry.revoke`. Their slot is reclaimed by the next
   `post_reserve` at that tier.
 
+### 16 `NoCoverage`
+
+- **Raised by:** `snapshot_coverage`.
+- **Cause:** `coverage(sac, min_tier)` returned `None`: there is no supply
+  snapshot, or no counting report at `min_tier` or above. There is no coverage
+  view to freeze.
+- **Remedy:** Post supply and a qualifying reserve report first, or call
+  `snapshot_coverage` with a lower `min_tier` when a weaker report exists.
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end
@@ -262,6 +285,29 @@ users meet most.
 - **Raised by:** `withdraw`.
 - **Cause:** `amount` is more than the caller's balance in the vault.
 - **Remedy:** Read `balance(of)` and withdraw at most that.
+
+### 4 `Migrated`
+
+- **Raised by:** `deposit`, `withdraw`, `migrate`, `import_migration`.
+- **Cause:** The vault has already been migrated to a new address (`migrate`
+  or `withdraw`/`deposit` on the old vault), or the destination vault has
+  already imported a migration (`import_migration`).
+- **Remedy:** For the old vault, use the new vault address recorded in the
+  `vault_migrated` event. For a destination vault, deploy a fresh vault; one
+  vault imports at most once.
+
+### 5 `InvalidMigration`
+
+- **Raised by:** `migrate`, `import_migration`.
+- **Cause:** On `migrate`: the target is not a Wasm contract, is the vault
+  itself, or the listed holders' balances do not sum to the vault's token
+  balance (a missing, duplicated, or wrong holder). On `import_migration`: the
+  source is not a valid other vault, the supplied config does not match the
+  destination vault's config, a balance is negative, or a balance would
+  overflow `i128`.
+- **Remedy:** Deploy the destination vault with the same config. Pass the
+  complete list of holders, each once, whose balances sum to the vault's token
+  balance.
 
 ## Errors from the asset contract
 

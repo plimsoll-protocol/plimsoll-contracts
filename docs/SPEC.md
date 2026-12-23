@@ -51,6 +51,9 @@ it exists to show the integration in about 100 lines.
 | `ReserveReport` | struct | `amount: i128`, `as_of: u64`, `posted_at: u64`, `tier: Tier`, `reporter: Address`, `doc_hash: BytesN<32>`, `doc_uri: String` |
 | `Coverage` | struct | `bps: u32`, `supply: i128`, `reserves: i128`, `tier: Tier`, `supply_ledger: u32`, `supply_timestamp: u64`, `report_as_of: u64` |
 | `PendingUpgrade` | struct | `wasm_hash: BytesN<32>`, `executable_at_ledger: u32` |
+| `CoverageSnapshot` | struct | `sac: Address`, `min_tier: Tier`, `coverage: Coverage`, `ledger: u32`, `timestamp: u64` |
+| `VaultBalance` | struct | `holder: Address`, `amount: i128` |
+| `VaultMigration` | struct | `from: Address`, `ledger: Address`, `asset: Address`, `min_bps: u32`, `max_age: u64`, `min_tier: Tier`, `balances: Vec<VaultBalance>` |
 
 Amounts are in the asset's smallest unit (Stellar classic assets: 7 decimals,
 so `1_0000000` is one unit). No floats anywhere. Coverage is basis points:
@@ -70,6 +73,7 @@ before the logic they depend on changes.
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `UPGRADE_DELAY_LEDGERS` | `17_280` (one day at 5-second ledgers) | Minimum ledgers between proposal and execution. |
+| `RE_REGISTER_COOLDOWN_LEDGERS` | `17_280` (one day at 5-second ledgers) | Minimum ledgers after a `revoke` before the same address may be registered again. |
 
 The delay is measured in ledgers rather than seconds so it does not depend on
 ledger close-time drift. One day is deliberately short enough to ship a fix
@@ -125,6 +129,7 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | --- | --- |
 | `Admin` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `set_reporter`, `revoke` |
 | `Reporter(Address)` (persistent) | `set_reporter` (write), `get_reporter` / `role_of` (read) |
+| `Revoked(Address)` (persistent) | `revoke` (write), `set_reporter` (read, then removed once the cooldown has elapsed) |
 
 **coverage-ledger**
 
@@ -132,15 +137,17 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | --- | --- |
 | `Admin`, `Registry` (instance) | `__constructor`, `transfer_admin`, `upgrade`, `list_asset`, `post_supply`, `post_reserve` |
 | `Asset(Address)` (persistent) | `list_asset` (write), `get_asset` (read) |
-| `Supply(Address)` (persistent) | `post_supply` (write), `get_supply`, `coverage`, `is_covered` (read) |
+| `Supply(Address)` (persistent) | `post_supply` (write), `get_supply`, `coverage`, `is_covered`, `snapshot_coverage` (read) |
 | `Report(Address, Tier)` (persistent) | `post_reserve` (write), `get_report`, `get_reports`, `coverage`, `is_covered` (read) |
 
 **covered-vault**
 
 | Entry | Extended by |
 | --- | --- |
-| `Config` (instance) | `__constructor`, `deposit`, `withdraw` |
-| `Balance(Address)` (persistent) | `deposit` (write), `withdraw` (write), `balance` (read) |
+| `Config` (instance) | `__constructor`, `deposit`, `withdraw`, `migrate`, `import_migration` |
+| `Balance(Address)` (persistent) | `deposit` (write), `withdraw` (write), `migrate`, `import_migration`, `balance` (read) |
+| `MigratedTo` (instance) | `migrate` |
+| `MigratedFrom` (instance) | `import_migration` |
 
 ### Archival behaviour
 
@@ -170,10 +177,14 @@ The test `archived_report_is_restored_and_judged_by_its_age` in
 
 ### Re-add after revoke
 
-`reporter-registry.set_reporter` after a `revoke` creates a fresh
-`ReporterInfo` with a new `added_at = current ledger timestamp`. The previous
-`added_at` is not preserved. This is distinct from changing an existing
-reporter's role/name, which keeps the original `added_at`.
+`reporter-registry.revoke` records the ledger sequence at which the address
+was revoked in `Revoked(Address)`. `set_reporter` after a `revoke` fails with
+`CooldownActive` until `RE_REGISTER_COOLDOWN_LEDGERS` ledgers have closed since
+that revoke. Once the cooldown has elapsed, `set_reporter` clears the
+`Revoked(Address)` entry and creates a fresh `ReporterInfo` with a new
+`added_at = current ledger timestamp`. The previous `added_at` is not
+preserved. This is distinct from changing an existing reporter's role/name,
+which keeps the original `added_at` and is not affected by the cooldown.
 
 ## reporter-registry
 
@@ -185,6 +196,7 @@ Decides who may speak. Holds no money.
 | --- | --- | --- |
 | `Admin` | instance | `Address` |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
+| `Revoked(Address)` | persistent, TTL extended on write and read | `u32`: the ledger sequence when the address was revoked |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 
 **Functions**
@@ -193,7 +205,7 @@ Decides who may speak. Holds no money.
 | --- | --- | --- | --- | --- |
 | `__constructor(admin: Address)` | — | — | — | — |
 | `admin()` | — | `Address` | — | — |
-| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64) | `reporter_set {reporter} role, name` |
+| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64), `CooldownActive` | `reporter_set {reporter} role, name` |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_revoked {reporter}` |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
 | `get_reporter(reporter: Address)` | — | `Option<ReporterInfo>` | — | — |
@@ -203,7 +215,7 @@ Decides who may speak. Holds no money.
 | `cancel_upgrade()` | admin | `()` | `UpgradeNotProposed` | `upgrade_cancelled {wasm_hash}` |
 | `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
 
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
+Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `CooldownActive = 5`.
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 
 ## coverage-ledger
@@ -222,6 +234,7 @@ Records what was said, and answers coverage questions.
 | `ReportBy(Address, Tier, Address)` | persistent | `ReserveReport`: the latest from one reporter at one tier for one asset |
 | `Reporters(Address, Tier)` | persistent | `Vec<Address>`: the reporters with a `ReportBy` entry at that tier, in the order they first posted; at most `MAX_REPORTERS_PER_TIER = 4` |
 | `Report(Address, Tier)` | persistent | `ReserveReport`: the v0.1 layout (one per tier). Read until migrated, never written; see [Upgrading a v0.1 deployment](#upgrading-a-v01-deployment) |
+| `Snapshot(Address)` | persistent | `CoverageSnapshot`: the latest frozen coverage view for the asset |
 
 Every reporter keeps their own figure. Two auditors' reports coexist, and a
 transcriber who posts a later `as_of` adds a fresher figure without erasing
@@ -269,6 +282,8 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `get_reports(sac)` | — | `Vec<ReserveReport>` (every stored report that counts: strongest tier first, then first-post order within a tier) | — | — |
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
+| `snapshot_coverage(sac, min_tier: Tier)` | none (permissionless) | `CoverageSnapshot` | `AssetNotListed`, `NoCoverage` | `coverage_snapshotted {sac} min_tier, coverage, ledger, timestamp` |
+| `get_snapshot(sac)` | — | `Option<CoverageSnapshot>` | — | — |
 | `registry()` / `admin()` | — | `Address` | — | — |
 | `transfer_admin(new_admin)` | admin and new_admin | `()` | — | `admin_transferred` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
@@ -317,12 +332,21 @@ Rules:
   `None` if there is no supply snapshot or no qualifying report.
 - `is_covered` is true only if `coverage` is `Some`, both the supply snapshot
   and the report are no older than `max_age` seconds, and `bps >= min_bps`.
+- `snapshot_coverage` freezes the current `coverage(sac, min_tier)` answer,
+  together with the current ledger sequence and timestamp, under
+  `Snapshot(sac)`. The stored snapshot is not recomputed when supply or
+  reports change. A later call replaces the stored snapshot and emits a new
+  event; the event series is the history. Only a listed asset with a current
+  coverage view can be snapshotted; a missing supply snapshot or report fails
+  with `NoCoverage`.
 
 Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `AssetNotListed = 3`, `NotSupplyPoster = 4`, `NotReporter = 5`,
 `InvalidAmount = 6`, `FutureLedger = 7`, `StaleLedger = 8`,
 `FutureTimestamp = 9`, `StaleReport = 10`, `InvalidUri = 11`,
-`ImplausibleAmount = 12`, `TooManyReporters = 13`.
+`ImplausibleAmount = 12`, `TooManyReporters = 13`,
+`UpgradeNotProposed = 14`, `UpgradeDelayNotElapsed = 15`,
+`NoCoverage = 16`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Upgrading a v0.1 deployment
@@ -389,6 +413,8 @@ covered. Withdrawals are never blocked.
 | `balance(of: Address)` | — | `i128` | — | — |
 | `config()` | — | `VaultConfig` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
+| `migrate(new_vault: Address, holders: Vec<Address>)` | ledger admin | `()` | `Migrated`, `InvalidMigration` | `vault_migrated {new_vault} total, accounts` |
+| `import_migration(from_vault: Address, migration: VaultMigration)` | ledger admin and from_vault | `()` | `Migrated`, `InvalidMigration` | `migration_imported {from_vault} total, accounts` |
 
 `can_deposit()` makes the same `is_covered(asset, min_bps, max_age,
 min_tier)` call `deposit` makes, with the stored config, and returns its
@@ -397,9 +423,33 @@ gate, so a front end can show whether the vault is open without simulating a
 deposit and reading a `NotCovered` failure. It says nothing about the
 depositor's balance or authorisation.
 
+**Migration to a new vault address**
+
+The vault has no admin of its own; `migrate` and `import_migration` are
+authorised by the admin of the coverage ledger the vault is configured with.
+Migration moves both accounting and tokens from the old vault to a newly
+deployed vault:
+
+- Deploy the new vault with the same config (`ledger`, `asset`, `min_bps`,
+  `max_age`, `min_tier`).
+- Call `migrate(new_vault, holders)` on the old vault. `holders` lists every
+  address whose balance is to move. The old vault sums their stored balances
+  and fails with `InvalidMigration` unless that sum equals the vault's token
+  balance, so a missing or duplicated holder cannot silently lose funds.
+- `migrate` records `MigratedTo(new_vault)`, clears the listed balances,
+  transfers the summed tokens to `new_vault`, and calls
+  `new_vault.import_migration(old_vault, migration)` with the config and the
+  non-zero balances. The new vault checks the config matches its own, records
+  `MigratedFrom(old_vault)`, and writes the balances.
+- After migration the old vault refuses `deposit` and `withdraw` with
+  `Migrated` (a second `migrate` also fails with `Migrated`). `balance` on the
+  old vault reads zero for the migrated holders. A new vault can import only
+  once. Users continue on the new vault address.
+
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
-`InsufficientBalance = 3`. Causes and remedies, and the asset-contract errors a
-vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
+`InsufficientBalance = 3`, `Migrated = 4`, `InvalidMigration = 5`.
+Causes and remedies, and the asset-contract errors a vault call can surface:
+[ERRORS.md](ERRORS.md#vaulterror).
 
 ## User flow → function map
 
@@ -415,6 +465,8 @@ vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 | Dashboard shows ratio and freshness | `coverage-ledger.coverage`, `get_supply`, `get_reports` |
 | Lending pool refuses an under-backed asset | `coverage-ledger.is_covered` (see `covered-vault`) |
 | Front end shows whether the vault is taking deposits | `covered-vault.can_deposit` |
+| Someone freezes the current coverage view on-chain | `coverage-ledger.snapshot_coverage` |
+| Maintainer moves vault balances and tokens to a new vault address | `covered-vault.migrate` |
 
 ## Out of scope for v0.1
 
