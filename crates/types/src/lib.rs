@@ -2,7 +2,7 @@
 //! cross-contract calls between them.
 #![no_std]
 
-use soroban_sdk::{contractclient, contracttype, Address, BytesN, Env, String};
+use soroban_sdk::{contractclient, contracttype, Address, BytesN, Env, String, Vec};
 
 /// One day of ledgers at a 5-second close time.
 pub const DAY_IN_LEDGERS: u32 = 17_280;
@@ -18,6 +18,10 @@ pub const INSTANCE_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 /// 5-second close time. Long enough for watchers to alert and consumers to
 /// pause, short enough to ship a fix during an incident.
 pub const UPGRADE_DELAY_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// Minimum ledgers between revoking a reporter and registering the same
+/// address again: one day at a 5-second close time.
+pub const RE_REGISTER_COOLDOWN_LEDGERS: u32 = DAY_IN_LEDGERS;
 
 /// Basis-point denominator: 10_000 bps = 100%.
 pub const BPS_DENOMINATOR: i128 = 10_000;
@@ -123,6 +127,38 @@ pub struct PendingUpgrade {
     pub executable_at_ledger: u32,
 }
 
+/// A frozen point-in-time coverage view for one asset.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageSnapshot {
+    pub sac: Address,
+    pub min_tier: Tier,
+    pub coverage: Coverage,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+/// One holder's balance carried by a vault migration.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultBalance {
+    pub holder: Address,
+    pub amount: i128,
+}
+
+/// Everything a destination vault accepts from the vault it replaces.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultMigration {
+    pub from: Address,
+    pub ledger: Address,
+    pub asset: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub balances: Vec<VaultBalance>,
+}
+
 /// `ceil(a * b / 10_000)` for non-negative `a` and `b`, or `None` when the
 /// result does not fit in `i128`. Splitting `b` by the denominator keeps the
 /// intermediate products small enough to check.
@@ -189,6 +225,13 @@ pub trait RegistryInterface {
 pub trait CoverageLedgerInterface {
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
+    fn admin(env: Env) -> Address;
+}
+
+/// What a destination covered-vault accepts from the vault it replaces.
+#[contractclient(name = "VaultMigrationClient")]
+pub trait VaultMigrationInterface {
+    fn import_migration(env: Env, from_vault: Address, migration: VaultMigration);
 }
 
 #[cfg(test)]
