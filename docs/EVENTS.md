@@ -419,3 +419,18 @@ UPDATE_SNAPSHOTS=1 cargo test -p plimsoll-event-snapshots
 The snapshot records field **types and values that are not caller-specific**
 (numbers, symbols, the tier topic), not addresses or hashes, because those are
 random in the test host and are not part of the schema.
+
+
+### `admin_action_proposed`, `admin_action_executed`, `admin_action_cancelled`
+
+Emitted by the registry time-locked admin queue. Each event carries the numeric
+`action_id`; `admin_action_proposed` also carries `executable_at_ledger`.
+The payload of the queued action is readable from `get_admin_action(action_id)`.
+
+### `report_cadence_set`
+
+Emitted by `coverage-ledger.set_report_cadence` with the new `ledgers` value.
+
+### `reserve_denomination_set`
+
+Emitted by `covered-vault.set_reserve_denomination` with the new denomination.

@@ -67,7 +67,8 @@ codes as literal numbers, so a renumbering fails CI.
 | 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
 | 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
 | 8 | [`ReporterAlreadyRegistered`](#8-reporteralreadyregistered) | [`StaleLedger`](#8-staleledger) | |
-| 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
+| 9 | [`AdminActionNotFound`](#9-adminactionnotfound) | [`FutureTimestamp`](#9-futuretimestamp) | |
+| 10 | [`AdminActionDelayNotElapsed`](#10-adminactiondelaynotelapsed) | [`StaleReport`](#10-stalereport) | |
 | 10 | | [`StaleReport`](#10-stalereport) | |
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
@@ -136,6 +137,18 @@ registered reporter updating their own entry.
   new supply-poster entry and cannot replace an admin-managed role.
 - **Remedy:** Continue using the existing role, or ask the registry admin to
   change it with `set_reporter`.
+
+### 9 `AdminActionNotFound`
+
+- **Raised by:** `execute_admin_action`, `cancel_admin_action`.
+- **Cause:** No pending admin action has this id. It was already executed or cancelled.
+- **Remedy:** Read `get_admin_action(action_id)` before calling; propose a new action if needed.
+
+### 10 `AdminActionDelayNotElapsed`
+
+- **Raised by:** `execute_admin_action`.
+- **Cause:** The action's `executable_at_ledger` has not been reached yet.
+- **Remedy:** Wait until the current ledger sequence is at least `executable_at_ledger` (24 hours after the proposal).
 
 ## LedgerError
 

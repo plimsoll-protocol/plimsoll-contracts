@@ -55,6 +55,10 @@ it exists to show the integration in about 100 lines.
 | `CoveredInfo` | struct | `bps: u32` |
 | `StaleInfo` | struct | `last_bps: u32`, `age_ledgers: u32` |
 | `CoverageStatus` | enum | `Covered(CoveredInfo)`, `Stale(StaleInfo)`, `Uncovered`, `Paused` |
+| `ReserveDenomination` | `u32` enum | `Xlm = 1`, `Token = 2` |
+| `AdminAction` | enum | `SetReporter`, `Revoke`, `SetStakeRequirement`, `TopUpStake`, `ReduceStake`, `TransferAdmin` |
+| `PendingAdminAction` | struct | `action: AdminAction`, `executable_at_ledger: u32` |
+| `DiversityScore` | struct | `reporters: u32`, `largest_share_bps: u32`, `score_bps: u32`, `penalised: bool` |
 
 Amounts are in the asset's smallest unit (Stellar classic assets: 7 decimals,
 so `1_0000000` is one unit). No floats anywhere. Coverage is basis points:
@@ -241,7 +245,33 @@ Rules:
 Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
 `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
 `InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`ReporterAlreadyRegistered = 8`.
+`ReporterAlreadyRegistered = 8`, `AdminActionNotFound = 9`,
+`AdminActionDelayNotElapsed = 10`.
+
+### Time-locked admin actions (issue #266)
+
+Every administrative write has a matching variant in `AdminAction`. An admin
+schedules the action with `propose_admin_action`; the change is stored as a
+`PendingAdminAction` and can only be applied by `execute_admin_action` after
+`ADMIN_ACTION_DELAY_LEDGERS = DAY_IN_LEDGERS` (24 hours at 5-second ledgers).
+A proposal can be cancelled before execution with `cancel_admin_action`.
+Calling `execute_admin_action` before the delay returns
+`AdminActionDelayNotElapsed`; an unknown id returns `AdminActionNotFound`.
+The existing direct admin functions remain available for compatibility, but
+new integrations must use the time-locked queue so watchers can observe and
+cancel a change during the 24-hour window.
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `PendingAdminAction(u64)` | persistent | `PendingAdminAction` |
+| `AdminActionSeq` | instance | `u64` next action id |
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `propose_admin_action(action: AdminAction)` | admin | `u64` action id | `InvalidName`, `InvalidStakeAmount` | `admin_action_proposed {action_id} executable_at_ledger` |
+| `execute_admin_action(action_id: u64)` | admin | `()` | `AdminActionNotFound`, `AdminActionDelayNotElapsed` | `admin_action_executed {action_id}` |
+| `cancel_admin_action(action_id: u64)` | admin | `()` | `AdminActionNotFound` | `admin_action_cancelled {action_id}` |
+| `get_admin_action(action_id: u64)` | — | `Option<PendingAdminAction>` | — | — |
 
 Reporter metadata is optional and lives under its own `Metadata(Address)` key,
 not in `ReporterInfo`. A reporter registered before metadata existed therefore
@@ -424,6 +454,43 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `InsufficientStake = 20`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
+### Reporter diversity score (issue #265)
+
+`reporter_diversity(sac)` summarises how concentrated the asset's counting
+reports are. Each reporter contributes their freshest counting report across
+all tiers (latest `as_of`, ties to the stronger tier); the largest reporter's
+share of the total reported reserves is `largest_share_bps =
+coverage_bps(largest, total)`. `score_bps = 10_000 - largest_share_bps` and
+`penalised = largest_share_bps > 8_000` (one reporter carries more than 80% of
+reported coverage). An asset with no counting reports returns `None`. The view
+follows a registered alias at most one hop and does not change `coverage` or
+`is_covered`; consumers that require diverse sourcing apply the penalty using
+`DiversityScore.penalised` and `score_bps`.
+
+### Scheduled report cadence (issue #267)
+
+`set_report_cadence(ledgers)` configures the maximum number of ledgers between
+a reporter's posts; `0` (the default) disables enforcement. The ledger records
+the ledger sequence of each `post_reserve` under `LastPostLedger(sac,
+reporter)` and removes it on `retract_reserve`. While a cadence is set, a
+report counts only when `current_ledger - last_post_ledger <= cadence`; older
+reports are skipped by `coverage`, `get_report` and `get_reports` until the
+reporter posts again. `report_due_ledger(sac, reporter)` returns the next
+ledger at which the reporter's report stops counting (`last_post_ledger +
+cadence`), or `None` when cadence is disabled or the reporter has not posted.
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `ReportCadenceLedgers` | instance | `u32` (default `0`, disabled) |
+| `LastPostLedger(Address, Address)` | persistent | `u32` ledger sequence of the reporter's last post for the asset |
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_report_cadence(ledgers: u32)` | admin | `()` | — | `report_cadence_set ledgers` |
+| `report_cadence()` | — | `u32` | — | — |
+| `report_due_ledger(sac: Address, reporter: Address)` | — | `Option<u32>` | — | — |
+| `reporter_diversity(sac: Address)` | — | `Option<DiversityScore>` | — | — |
+
 ### Emergency pause
 
 `pause()` and `unpause()` are admin-gated switches for an incident. While the
@@ -587,6 +654,24 @@ the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
 `InsufficientBalance = 3`, `InvalidThreshold = 4`. Causes and remedies, and the
 asset-contract errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
+
+### Reserve currency denomination (issue #264)
+
+The vault records whether its reserves are denominated in native XLM or in the
+configured token. `reserve_denomination()` returns `ReserveDenomination::Token`
+by default (or `Xlm` when the vault asset's SAC name is `native`), and the
+vault approver can change it with `set_reserve_denomination`. Changing it does
+not move funds; it records the denomination that off-chain consumers should
+report for this vault.
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `ReserveDenomination` | instance | `ReserveDenomination` (absent means derived default) |
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `reserve_denomination()` | — | `ReserveDenomination` | — | — |
+| `set_reserve_denomination(denomination: ReserveDenomination)` | approver | `()` | — | `reserve_denomination_set denomination` |
 
 ## User flow → function map
 
