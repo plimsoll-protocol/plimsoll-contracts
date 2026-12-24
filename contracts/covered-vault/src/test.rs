@@ -263,3 +263,115 @@ fn can_deposit_uses_the_stored_min_tier() {
         Err(Ok(VaultError::NotCovered.into()))
     );
 }
+
+// ---- stake lock (#245) -----------------------------------------------------
+
+#[test]
+fn stake_lock_blocks_withdrawal_until_it_expires() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault.lock_stake(&f.user, &DAY);
+    assert!(f.vault.is_stake_locked(&f.user));
+    assert_eq!(f.vault.stake_lock_until(&f.user), Some(T0 + DAY));
+    // One second before expiry the account is still locked.
+    f.env.ledger().set_timestamp(T0 + DAY - 1);
+    let res = f.vault.try_withdraw(&f.user, &UNIT);
+    assert_eq!(res, Err(Ok(VaultError::StakeLocked.into())));
+    assert_eq!(f.vault.balance(&f.user), 100 * UNIT);
+    // At expiry the lock no longer blocks.
+    f.env.ledger().set_timestamp(T0 + DAY);
+    assert!(!f.vault.is_stake_locked(&f.user));
+    let bal = f.vault.withdraw(&f.user, &(40 * UNIT));
+    assert_eq!(bal, 60 * UNIT);
+}
+
+#[test]
+fn lock_stake_requires_the_ledger_admin() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(10 * UNIT));
+    let admin = f.ledger.admin();
+    f.vault.lock_stake(&f.user, &DAY);
+    assert_eq!(f.env.auths()[0].0, admin);
+}
+
+#[test]
+fn lock_stake_rejects_zero_duration() {
+    let f = setup();
+    let res = f.vault.try_lock_stake(&f.user, &0);
+    assert_eq!(res, Err(Ok(VaultError::InvalidLockDuration.into())));
+    assert_eq!(f.vault.stake_lock_until(&f.user), None);
+}
+
+#[test]
+fn unlock_stake_lifts_the_lock_early() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(50 * UNIT));
+    f.vault.lock_stake(&f.user, &DAY);
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &UNIT),
+        Err(Ok(VaultError::StakeLocked.into()))
+    );
+    f.vault.unlock_stake(&f.user);
+    assert_eq!(f.vault.stake_lock_until(&f.user), None);
+    assert!(!f.vault.is_stake_locked(&f.user));
+    let bal = f.vault.withdraw(&f.user, &UNIT);
+    assert_eq!(bal, 49 * UNIT);
+}
+
+#[test]
+fn unlock_stake_fails_when_not_locked() {
+    let f = setup();
+    let res = f.vault.try_unlock_stake(&f.user);
+    assert_eq!(res, Err(Ok(VaultError::NotLocked.into())));
+}
+
+#[test]
+fn lock_stake_overwrites_an_earlier_lock() {
+    let f = setup();
+    f.vault.lock_stake(&f.user, &DAY);
+    assert_eq!(f.vault.stake_lock_until(&f.user), Some(T0 + DAY));
+    f.vault.lock_stake(&f.user, &(2 * DAY));
+    assert_eq!(f.vault.stake_lock_until(&f.user), Some(T0 + 2 * DAY));
+    f.env.ledger().set_timestamp(T0 + DAY);
+    assert!(f.vault.is_stake_locked(&f.user));
+}
+
+#[test]
+fn deposits_still_work_while_locked() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.lock_stake(&f.user, &DAY);
+    let bal = f.vault.deposit(&f.user, &(10 * UNIT));
+    assert_eq!(bal, 10 * UNIT);
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &UNIT),
+        Err(Ok(VaultError::StakeLocked.into()))
+    );
+}
+
+#[test]
+fn expired_lock_still_has_to_be_cleared_before_reuse() {
+    let f = setup();
+    f.vault.lock_stake(&f.user, &DAY);
+    f.env.ledger().set_timestamp(T0 + DAY + 1);
+    assert!(!f.vault.is_stake_locked(&f.user));
+    // The entry remains until unlocked or overwritten, and clearing it works.
+    assert_eq!(f.vault.stake_lock_until(&f.user), Some(T0 + DAY));
+    f.vault.unlock_stake(&f.user);
+    assert_eq!(f.vault.stake_lock_until(&f.user), None);
+    assert_eq!(
+        f.vault.try_unlock_stake(&f.user),
+        Err(Ok(VaultError::NotLocked.into()))
+    );
+}
+
+#[test]
+fn lock_stake_without_ledger_admin_auth_fails() {
+    let f = setup();
+    f.env.mock_auths(&[]);
+    assert!(f.vault.try_lock_stake(&f.user, &DAY).is_err());
+    assert_eq!(f.vault.stake_lock_until(&f.user), None);
+}

@@ -27,6 +27,7 @@ pub struct VaultConfig {
 enum DataKey {
     Config,
     Balance(Address),
+    Lock(Address),
 }
 
 #[contracterror]
@@ -36,6 +37,9 @@ pub enum VaultError {
     InvalidAmount = 1,
     NotCovered = 2,
     InsufficientBalance = 3,
+    InvalidLockDuration = 4,
+    StakeLocked = 5,
+    NotLocked = 6,
 }
 
 #[contractevent]
@@ -52,6 +56,21 @@ pub struct Withdrawn {
     #[topic]
     pub to: Address,
     pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StakeLocked {
+    #[topic]
+    pub account: Address,
+    pub until: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StakeUnlocked {
+    #[topic]
+    pub account: Address,
 }
 
 #[contract]
@@ -83,6 +102,24 @@ fn balance_of(env: &Env, who: &Address) -> i128 {
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     balance.unwrap_or(0)
+}
+
+fn lock_until(env: &Env, account: &Address) -> Option<u64> {
+    let key = DataKey::Lock(account.clone());
+    let until = env.storage().persistent().get::<_, u64>(&key);
+    if until.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    until
+}
+
+fn require_ledger_admin(env: &Env) {
+    let cfg = config(env);
+    CoverageLedgerClient::new(env, &cfg.ledger)
+        .admin()
+        .require_auth();
 }
 
 fn set_balance(env: &Env, who: &Address, amount: i128) {
@@ -150,6 +187,11 @@ impl CoveredVault {
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
+        if let Some(until) = lock_until(&env, &to) {
+            if env.ledger().timestamp() < until {
+                panic_with_error!(&env, VaultError::StakeLocked);
+            }
+        }
         let current = balance_of(&env, &to);
         if amount > current {
             panic_with_error!(&env, VaultError::InsufficientBalance);
@@ -177,6 +219,52 @@ impl CoveredVault {
     /// Whether a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
         is_open(&env, &config(&env))
+    }
+
+    /// Lock `account`'s stake for `duration_secs`, starting now. Withdrawals
+    /// from the account fail with `StakeLocked` until the lock expires.
+    pub fn lock_stake(env: Env, account: Address, duration_secs: u64) {
+        require_ledger_admin(&env);
+        if duration_secs == 0 {
+            panic_with_error!(&env, VaultError::InvalidLockDuration);
+        }
+        let until = env.ledger().timestamp().saturating_add(duration_secs);
+        let key = DataKey::Lock(account.clone());
+        env.storage().persistent().set(&key, &until);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        StakeLocked { account, until }.publish(&env);
+    }
+
+    /// Lift a stake lock early. An expired lock entry can also be cleared.
+    pub fn unlock_stake(env: Env, account: Address) {
+        require_ledger_admin(&env);
+        let key = DataKey::Lock(account.clone());
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, VaultError::NotLocked);
+        }
+        env.storage().persistent().remove(&key);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        StakeUnlocked { account }.publish(&env);
+    }
+
+    /// The timestamp at which `account`'s stake lock expires, if one is stored.
+    pub fn stake_lock_until(env: Env, account: Address) -> Option<u64> {
+        lock_until(&env, &account)
+    }
+
+    /// Whether `account` is locked from withdrawing right now.
+    pub fn is_stake_locked(env: Env, account: Address) -> bool {
+        match lock_until(&env, &account) {
+            Some(until) => env.ledger().timestamp() < until,
+            None => false,
+        }
     }
 }
 
