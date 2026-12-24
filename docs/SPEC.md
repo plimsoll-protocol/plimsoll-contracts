@@ -50,6 +50,7 @@ it exists to show the integration in about 100 lines.
 | `SupplySnapshot` | struct | `amount: i128`, `ledger: u32`, `timestamp: u64`, `breakdown_hash: BytesN<32>`, `poster: Address` |
 | `ReserveReport` | struct | `amount: i128`, `as_of: u64`, `posted_at: u64`, `tier: Tier`, `reporter: Address`, `doc_hash: BytesN<32>`, `doc_uri: String` |
 | `Coverage` | struct | `bps: u32`, `supply: i128`, `reserves: i128`, `tier: Tier`, `supply_ledger: u32`, `supply_timestamp: u64`, `report_as_of: u64` |
+| `ReserveEntry` | struct | `sac: Address`, `amount: i128`, `as_of: u64`, `doc_hash: BytesN<32>`, `doc_uri: String` |
 | `PendingUpgrade` | struct | `wasm_hash: BytesN<32>`, `executable_at_ledger: u32` |
 
 Amounts are in the asset's smallest unit (Stellar classic assets: 7 decimals,
@@ -184,7 +185,11 @@ Decides who may speak. Holds no money.
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Admin` | instance | `Address` |
+| `WhitelistMode` | instance | `bool` (absent means `false`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
+| `Whitelisted(Address)` | persistent, TTL extended on write and read | present when the address is approved |
+| `Stake(Address)` | persistent, TTL extended on write and read | `i128`: total tracked stake, absent means `0` |
+| `Delegation(Address, Address)` | persistent, TTL extended on write and read | `i128`: `(reporter, delegator)` tracked delegation, absent means `0` |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 
 **Functions**
@@ -193,7 +198,16 @@ Decides who may speak. Holds no money.
 | --- | --- | --- | --- | --- |
 | `__constructor(admin: Address)` | — | — | — | — |
 | `admin()` | — | `Address` | — | — |
-| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64) | `reporter_set {reporter} role, name` |
+| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64), `NotWhitelisted` (new reporter while whitelist mode is on) | `reporter_set {reporter} role, name` |
+| `set_whitelist_mode(enabled: bool)` | admin | `()` | — | `whitelist_mode_set enabled` |
+| `whitelist_reporter(reporter: Address)` | admin | `()` | — | `reporter_whitelisted {reporter}` |
+| `unwhitelist_reporter(reporter: Address)` | admin | `()` | `NotWhitelisted` | `reporter_unwhitelisted {reporter}` |
+| `whitelist_mode()` | — | `bool` | — | — |
+| `is_whitelisted(reporter: Address)` | — | `bool` | — | — |
+| `delegate_stake(delegator: Address, reporter: Address, amount: i128)` | delegator | `i128` (new total stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake`, `delegation_changed {reporter, delegator} new_amount` |
+| `withdraw_delegated_stake(delegator: Address, reporter: Address, amount: i128)` | delegator | `i128` (new total stake) | `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake`, `delegation_changed {reporter, delegator} new_amount` |
+| `stake_of(reporter: Address)` | — | `i128` | — | — |
+| `delegated_stake_of(reporter: Address, delegator: Address)` | — | `i128` | — | — |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_revoked {reporter}` |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
 | `get_reporter(reporter: Address)` | — | `Option<ReporterInfo>` | — | — |
@@ -203,7 +217,29 @@ Decides who may speak. Holds no money.
 | `cancel_upgrade()` | admin | `()` | `UpgradeNotProposed` | `upgrade_cancelled {wasm_hash}` |
 | `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
 
-Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`.
+Rules:
+
+- **Whitelist mode.** While whitelist mode is on, `set_reporter` rejects a
+  new reporter whose address is not whitelisted with `NotWhitelisted`.
+  Changing the role or name of an already registered reporter still works, so
+  turning the mode on does not freeze existing reporters. Whitelist entries
+  are kept apart from registrations: approving an address does not register
+  it, and unwhitelisting an address does not revoke it; it only blocks that
+  address from being registered again.
+- **Delegated stake.** `delegate_stake` lets any address lock tracked stake
+  on a registered reporter's behalf. The delegator authorises the call and
+  the amount is added both to `Stake(reporter)` and to
+  `Delegation(reporter, delegator)`. `withdraw_delegated_stake` returns only
+  what that delegator locked for that reporter, and fails with
+  `InsufficientStake` when the amount exceeds it. Both functions require a
+  positive `amount` and fail with `InvalidStakeAmount` if the addition would
+  overflow `i128`. `revoke` leaves stake and delegation entries in place, so
+  a delegator can withdraw even after the reporter is revoked. Stake is
+  tracked accounting; the registry holds no money.
+
+Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
+`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `NotWhitelisted = 5`,
+`InvalidStakeAmount = 6`, `InsufficientStake = 7`.
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 
 ## coverage-ledger
@@ -263,6 +299,7 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `list_asset(sac: Address)` | none (permissionless) | `AssetRecord` | `NotAStellarAsset`, `AlreadyListed` | `asset_listed {sac} code, issuer` |
 | `post_supply(poster: Address, sac: Address, amount: i128, ledger: u32, breakdown_hash: BytesN<32>)` | poster | `()` | `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` | `supply_posted {sac} amount, ledger, breakdown_hash, poster` |
 | `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `TooManyReporters` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
+| `post_reserves(reporter: Address, entries: Vec<ReserveEntry>)` | reporter | `Vec<Tier>` (one per entry, in order) | `EmptyBatch`, plus every error `post_reserve` can raise for any entry | one `reserve_posted {sac, tier} ...` per entry |
 | `get_asset(sac)` | — | `Option<AssetRecord>` | — | — |
 | `get_supply(sac)` | — | `Option<SupplySnapshot>` | — | — |
 | `get_report(sac, tier: Tier)` | — | `Option<ReserveReport>` (the freshest report at that tier that counts) | — | — |
@@ -317,12 +354,20 @@ Rules:
   `None` if there is no supply snapshot or no qualifying report.
 - `is_covered` is true only if `coverage` is `Some`, both the supply snapshot
   and the report are no older than `max_age` seconds, and `bps >= min_bps`.
+- `post_reserves` submits several reserve reports in one transaction. The
+  caller authorises once, then each entry is validated, resolved to a tier
+  and stored exactly as `post_reserve` would. Entries run in order, so two
+  entries for the same asset and tier must have strictly increasing `as_of`.
+  An empty list fails with `EmptyBatch`, and any entry failure reverts the
+  whole transaction, so no partial batch is stored. Each stored entry emits
+  its own `reserve_posted` event.
 
 Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `AssetNotListed = 3`, `NotSupplyPoster = 4`, `NotReporter = 5`,
 `InvalidAmount = 6`, `FutureLedger = 7`, `StaleLedger = 8`,
 `FutureTimestamp = 9`, `StaleReport = 10`, `InvalidUri = 11`,
-`ImplausibleAmount = 12`, `TooManyReporters = 13`.
+`ImplausibleAmount = 12`, `TooManyReporters = 13`,
+`UpgradeNotProposed = 14`, `UpgradeDelayNotElapsed = 15`, `EmptyBatch = 16`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Upgrading a v0.1 deployment
@@ -385,10 +430,14 @@ covered. Withdrawals are never blocked.
 | --- | --- | --- | --- | --- |
 | `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
 | `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount` |
-| `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `InsufficientBalance` | `withdrawn {to} amount` |
+| `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `StakeLocked`, `InsufficientBalance` | `withdrawn {to} amount` |
 | `balance(of: Address)` | — | `i128` | — | — |
 | `config()` | — | `VaultConfig` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
+| `lock_stake(account: Address, duration_secs: u64)` | ledger admin | `()` | `InvalidLockDuration` | `stake_locked {account} until` |
+| `unlock_stake(account: Address)` | ledger admin | `()` | `NotLocked` | `stake_unlocked {account}` |
+| `stake_lock_until(account: Address)` | — | `Option<u64>` | — | — |
+| `is_stake_locked(account: Address)` | — | `bool` | — | — |
 
 `can_deposit()` makes the same `is_covered(asset, min_bps, max_age,
 min_tier)` call `deposit` makes, with the stored config, and returns its
@@ -397,8 +446,21 @@ gate, so a front end can show whether the vault is open without simulating a
 deposit and reading a `NotCovered` failure. It says nothing about the
 depositor's balance or authorisation.
 
+**Stake lock.** The vault can lock an account's stake (its vault balance)
+while a dispute is pending. The lock is stored under `Lock(Address)`
+(persistent, TTL extended on write and read) as the Unix timestamp at which
+it expires. `lock_stake` sets `until = now + duration_secs` and overwrites an
+yearlier lock, so an admin can extend a lock; `duration_secs` must be positive.
+While `now < until`, `withdraw` fails with `StakeLocked`; deposits are not
+affected. At or after `until` the lock no longer blocks withdrawal.
+`unlock_stake` lifts the lock early and fails with `NotLocked` when the
+account has no lock entry. The vault has no separate admin: the ledger's
+admin (from `coverage-ledger.admin()`) authorises lock operations. Withdrawals
+remain possible for every account that is not locked.
+
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
-`InsufficientBalance = 3`. Causes and remedies, and the asset-contract errors a
+`InsufficientBalance = 3`, `InvalidLockDuration = 4`, `StakeLocked = 5`,
+`NotLocked = 6`. Causes and remedies, and the asset-contract errors a
 vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 
 ## User flow → function map

@@ -51,9 +51,10 @@ codes as literal numbers, so a renumbering fails CI.
 | 1 | [`ReporterNotFound`](#1-reporternotfound) | [`NotAStellarAsset`](#1-notastellarasset) | [`InvalidAmount`](#1-invalidamount) |
 | 2 | [`InvalidName`](#2-invalidname) | [`AlreadyListed`](#2-alreadylisted) | [`NotCovered`](#2-notcovered) |
 | 3 | | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | |
-| 5 | | [`NotReporter`](#5-notreporter) | |
-| 6 | | [`InvalidAmount`](#6-invalidamount) | |
+| 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidLockDuration`](#4-invalidlockduration) |
+| 5 | [`NotWhitelisted`](#5-notwhitelisted) | [`NotReporter`](#5-notreporter) | [`StakeLocked`](#5-stakelocked) |
+| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | [`NotLocked`](#6-notlocked) |
+| 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
 | 7 | | [`FutureLedger`](#7-futureledger) | |
 | 8 | | [`StaleLedger`](#8-staleledger) | |
 | 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
@@ -61,11 +62,15 @@ codes as literal numbers, so a renumbering fails CI.
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
 | 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
+| 14 | | `UpgradeNotProposed` (see [SPEC.md](SPEC.md#time-locked-upgrades)) | |
+| 15 | | `UpgradeDelayNotElapsed` (see [SPEC.md](SPEC.md#time-locked-upgrades)) | |
+| 16 | | [`EmptyBatch`](#16-emptybatch) | |
 
 ## RegistryError
 
-Raised by `reporter-registry`. Both functions that can fail are admin-only,
-so these errors reach maintainers rather than end users.
+Raised by `reporter-registry`. Writes are admin-only or require the reporter's
+own auth, so these errors reach maintainers or the caller rather than end
+users.
 
 ### 1 `ReporterNotFound`
 
@@ -84,6 +89,32 @@ so these errors reach maintainers rather than end users.
   exceed it.
 - **Remedy:** Use a short, non-empty display name of 1 to 64 bytes.
 
+### 5 `NotWhitelisted`
+
+- **Raised by:** `set_reporter(reporter, role, name)` while whitelist mode is
+  on, and `unwhitelist_reporter(reporter)`.
+- **Cause:** On `set_reporter`, the address is not already registered and is
+  not on the whitelist. On `unwhitelist_reporter`, the address has no
+  whitelist entry.
+- **Remedy:** On registration, ask a maintainer to call
+  `whitelist_reporter(reporter)` first. On removal, check
+  `is_whitelisted(reporter)` before calling.
+
+### 6 `InvalidStakeAmount`
+
+- **Raised by:** `delegate_stake`, `withdraw_delegated_stake`.
+- **Cause:** `amount` is zero or negative, or adding it to the reporter's
+  total stake would overflow `i128`.
+- **Remedy:** Use a positive amount that fits in the reporter's remaining
+  stake headroom.
+
+### 7 `InsufficientStake`
+
+- **Raised by:** `withdraw_delegated_stake`.
+- **Cause:** `amount` is more than this delegator locked for this reporter.
+- **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
+  most that amount.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -94,6 +125,7 @@ when several apply the caller sees the first:
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
 | `post_reserve` | auth, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
+| `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 
 ### 1 `NotAStellarAsset`
 
@@ -225,6 +257,12 @@ when several apply the caller sees the first:
   `reporter-registry.revoke`. Their slot is reclaimed by the next
   `post_reserve` at that tier.
 
+### 16 `EmptyBatch`
+
+- **Raised by:** `post_reserves`.
+- **Cause:** `entries` is empty.
+- **Remedy:** Pass at least one `ReserveEntry`.
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end
@@ -262,6 +300,27 @@ users meet most.
 - **Raised by:** `withdraw`.
 - **Cause:** `amount` is more than the caller's balance in the vault.
 - **Remedy:** Read `balance(of)` and withdraw at most that.
+
+### 4 `InvalidLockDuration`
+
+- **Raised by:** `lock_stake`.
+- **Cause:** `duration_secs` is zero.
+- **Remedy:** Pass a positive duration in seconds.
+
+### 5 `StakeLocked`
+
+- **Raised by:** `withdraw`.
+- **Cause:** The account has a stake lock whose `until` timestamp is later than
+  the ledger timestamp.
+- **Remedy:** Wait until `stake_lock_until(to)`, or ask the ledger admin to
+  call `unlock_stake(to)` when the dispute is resolved.
+
+### 6 `NotLocked`
+
+- **Raised by:** `unlock_stake`.
+- **Cause:** The account has no stake lock entry.
+- **Remedy:** Check `stake_lock_until(account)` first; nothing needs clearing
+  when it returns `None`.
 
 ## Errors from the asset contract
 

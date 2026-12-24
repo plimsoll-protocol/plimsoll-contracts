@@ -86,6 +86,9 @@ The first supply post on testnet was
 
 ### `reserve_posted`
 
+One `reserve_posted` is emitted for each stored entry of `post_reserves`, in
+entry order.
+
 | | Name | Type |
 | --- | --- | --- |
 | topic 0 | `reserve_posted` | `Symbol` |
@@ -176,6 +179,57 @@ Testnet: the indexer's supply poster was registered in
 [`6f9bce5a…`](https://stellar.expert/explorer/testnet/tx/6f9bce5af1b52dc53058c3d172591a36cb3b4e1839c726a56aca0a83ae3fd4ee)
 (`role = 2`).
 
+### `whitelist_mode_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `whitelist_mode_set` | `Symbol` |
+| data | `enabled` | `bool` |
+
+No address topic. Emitted when the admin turns reporter whitelist mode on or
+off.
+
+### `reporter_whitelisted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_whitelisted` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+
+No data map. Emitted when an address is added to the whitelist.
+
+### `reporter_unwhitelisted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_unwhitelisted` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+
+No data map. Emitted when an address is removed from the whitelist.
+
+### `stake_changed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_changed` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+| data | `old_stake` | `i128` |
+| data | `new_stake` | `i128` |
+
+Emitted by `delegate_stake` and `withdraw_delegated_stake` after the reporter's
+total tracked stake changes.
+
+### `delegation_changed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `delegation_changed` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+| topic 2 | `delegator` | `Address` |
+| data | `new_amount` | `i128` |
+
+Emitted after one delegator's locked amount for one reporter changes.
+
 ### `reporter_revoked`
 
 | | Name | Type |
@@ -236,6 +290,25 @@ Testnet:
 
 Withdrawal is not gated on coverage: a depositor can always leave. No testnet
 example yet.
+
+### `stake_locked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_locked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+| data | `until` | `u64` |
+
+Emitted when the ledger admin locks an account's stake until `until`.
+
+### `stake_unlocked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_unlocked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+
+No data map. Emitted when the ledger admin lifts a stake lock early.
 
 ## Reading these events
 
