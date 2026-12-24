@@ -57,6 +57,10 @@ enum DataKey {
     Alias(Address),
     /// Index of all listed asset SACs, in listing order.
     Assets,
+    /// Maximum ledgers between a reporter's posts; zero disables enforcement.
+    ReportCadenceLedgers,
+    /// Ledger sequence of a reporter's most recent post for an asset.
+    LastPostLedger(Address, Address),
 }
 
 #[contracterror]
@@ -143,6 +147,12 @@ pub struct NativeSupplyEnabled {
     #[topic]
     pub sac: Address,
     pub token: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportCadenceSet {
+    pub ledgers: u32,
 }
 
 #[contractevent]
@@ -395,12 +405,36 @@ fn counts_for_tier(registry: &RegistryClient, tier: Tier, reporter: &Address) ->
     registry.role_of(reporter) == Some(needed)
 }
 
+fn report_cadence_ledgers(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReportCadenceLedgers)
+        .unwrap_or(0)
+}
+
+/// Whether a report is still inside the configured reporting cadence.
+fn cadence_ok(env: &Env, sac: &Address, report: &ReserveReport) -> bool {
+    let cadence = report_cadence_ledgers(env);
+    if cadence == 0 {
+        return true;
+    }
+    match read_persistent::<u32>(
+        env,
+        &DataKey::LastPostLedger(sac.clone(), report.reporter.clone()),
+    ) {
+        Some(ledger) => env.ledger().sequence().saturating_sub(ledger) <= cadence,
+        None => {
+            let age_ledgers =
+                env.ledger().timestamp().saturating_sub(report.posted_at) / SECONDS_PER_LEDGER;
+            age_ledgers <= cadence as u64
+        }
+    }
+}
+
 /// Whether a stored report still counts: its reporter must still be entitled
-/// to its tier. Issuer-signed reports always count; the issuer is fixed by the
-/// asset record. A revoked auditor or transcriber, or one whose role changed,
-/// no longer speaks for the figures they posted.
-fn counts(registry: &RegistryClient, report: &ReserveReport) -> bool {
-    counts_for_tier(registry, report.tier, &report.reporter)
+/// to its tier and the report must be inside the configured reporting cadence.
+fn counts(env: &Env, registry: &RegistryClient, sac: &Address, report: &ReserveReport) -> bool {
+    counts_for_tier(registry, report.tier, &report.reporter) && cadence_ok(env, sac, report)
 }
 
 /// The freshest counting report in `candidates`.
@@ -413,7 +447,7 @@ fn counts(registry: &RegistryClient, report: &ReserveReport) -> bool {
 /// A bitmask tracks rejected positions; `candidates` is never mutated.
 /// We have at most 3 tiers × (1 legacy + MAX_REPORTERS_PER_TIER) = 15
 /// entries, so a u32 bitmask is always sufficient.
-fn pick_counting(env: &Env, candidates: Vec<ReserveReport>) -> Option<ReserveReport> {
+fn pick_counting(env: &Env, sac: &Address, candidates: Vec<ReserveReport>) -> Option<ReserveReport> {
     let registry = RegistryClient::new(env, &registry(env));
     let n = candidates.len();
     let mut skip: u32 = 0;
@@ -440,7 +474,7 @@ fn pick_counting(env: &Env, candidates: Vec<ReserveReport>) -> Option<ReserveRep
         // Phase 2: check only the winner.
         let i = best_i?;
         let report = candidates.get(i).unwrap();
-        if counts(&registry, &report) {
+        if counts(env, &registry, sac, &report) {
             return Some(report);
         }
         skip |= 1u32 << i;
@@ -449,7 +483,7 @@ fn pick_counting(env: &Env, candidates: Vec<ReserveReport>) -> Option<ReserveRep
 
 /// The freshest counting report at `tier`.
 fn freshest_at(env: &Env, sac: &Address, tier: Tier) -> Option<ReserveReport> {
-    pick_counting(env, reports_at(env, sac, tier))
+    pick_counting(env, sac, reports_at(env, sac, tier))
 }
 
 fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport> {
@@ -459,7 +493,7 @@ fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport
             candidates.append(&reports_at(env, sac, tier));
         }
     }
-    pick_counting(env, candidates)
+    pick_counting(env, sac, candidates)
 }
 
 /// Drop index entries, and their reports, whose reporter no longer counts.
@@ -475,8 +509,11 @@ fn reclaim_slots(
     let mut kept = Vec::new(env);
     for reporter in index.iter() {
         let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
-        let keep =
-            env.storage().persistent().has(&key) && counts_for_tier(registry, tier, &reporter);
+        let kept_report = read_persistent::<ReserveReport>(env, &key);
+        let keep = counts_for_tier(registry, tier, &reporter)
+            && kept_report
+                .as_ref()
+                .is_some_and(|report| cadence_ok(env, sac, report));
         if keep {
             kept.push_back(reporter);
         } else {
@@ -671,6 +708,11 @@ impl CoverageLedger {
             doc_uri: doc_uri.clone(),
         };
         write_persistent(&env, &key, &report);
+        write_persistent(
+            &env,
+            &DataKey::LastPostLedger(sac.clone(), reporter.clone()),
+            &env.ledger().sequence(),
+        );
         bump_instance(&env);
         ReservePosted {
             sac,
@@ -718,6 +760,9 @@ impl CoverageLedger {
         }
 
         env.storage().persistent().remove(&report_key);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::LastPostLedger(sac.clone(), reporter.clone()));
         let index_key = DataKey::Reporters(sac.clone(), tier);
         if index.is_empty() {
             env.storage().persistent().remove(&index_key);
@@ -775,7 +820,7 @@ impl CoverageLedger {
         let mut out = Vec::new(&env);
         for tier in Tier::ALL_DESC {
             for report in reports_at(&env, &sac, tier).iter() {
-                if counts(&registry, &report) {
+                if counts(&env, &registry, &sac, &report) {
                     out.push_back(report);
                 }
             }
@@ -936,6 +981,33 @@ impl CoverageLedger {
         CoverageStatus::Covered(CoveredInfo { bps: coverage.bps })
     }
 
+    /// Configure the maximum number of ledgers between a reporter's posts.
+    /// Zero disables cadence enforcement.
+    pub fn set_report_cadence(env: Env, ledgers: u32) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReportCadenceLedgers, &ledgers);
+        bump_instance(&env);
+        ReportCadenceSet { ledgers }.publish(&env);
+    }
+
+    /// The configured report cadence in ledgers; zero means disabled.
+    pub fn report_cadence(env: Env) -> u32 {
+        report_cadence_ledgers(&env)
+    }
+
+    /// The ledger at which `reporter`'s current report stops counting, or
+    /// `None` when cadence is disabled or the reporter has not posted.
+    pub fn report_due_ledger(env: Env, sac: Address, reporter: Address) -> Option<u32> {
+        let cadence = report_cadence_ledgers(&env);
+        if cadence == 0 {
+            return None;
+        }
+        read_persistent::<u32>(&env, &DataKey::LastPostLedger(sac, reporter))
+            .map(|ledger| ledger.saturating_add(cadence))
+    }
+
     /// How concentrated this asset's counting reports are. Each reporter
     /// contributes their freshest counting report across all tiers; the
     /// largest reporter's share above 80% sets `penalised`.
@@ -946,7 +1018,7 @@ impl CoverageLedger {
         let mut per_reporter: Vec<(Address, ReserveReport)> = Vec::new(&env);
         for tier in Tier::ALL_DESC {
             for report in reports_at(&env, &resolved, tier).iter() {
-                if !counts(&registry, &report) {
+                if !counts(&env, &registry, &resolved, &report) {
                     continue;
                 }
                 let mut found = false;

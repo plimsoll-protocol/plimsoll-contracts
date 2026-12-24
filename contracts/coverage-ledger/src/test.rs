@@ -2762,3 +2762,115 @@ fn diversity_penalises_above_eighty_percent() {
     assert_eq!(score.score_bps, 1_500);
     assert!(score.penalised);
 }
+
+// ---- scheduled report cadence (#267) --------------------------------------
+
+#[test]
+fn cadence_defaults_to_disabled() {
+    let f = listed();
+    assert_eq!(f.ledger.report_cadence(), 0);
+}
+
+#[test]
+fn admin_sets_report_cadence() {
+    let f = listed();
+    f.ledger.set_report_cadence(&100);
+    let auths = f.env.auths();
+    assert!(auths.iter().any(|(a, _)| *a == f.admin));
+    assert_eq!(f.ledger.report_cadence(), 100);
+}
+
+#[test]
+fn report_stops_counting_after_cadence_window() {
+    let f = listed();
+    f.env.ledger().set_sequence_number(1_000);
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &1_000,
+        &hash(&f.env, 1),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().timestamp(),
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    f.ledger.set_report_cadence(&100);
+    assert_eq!(
+        f.ledger.report_due_ledger(&f.sac, &f.issuer),
+        Some(1_100)
+    );
+    f.env.ledger().set_sequence_number(1_100);
+    assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_some());
+    assert!(f.ledger.coverage(&f.sac, &Tier::IssuerSigned).is_some());
+
+    f.env.ledger().set_sequence_number(1_101);
+    assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_none());
+    assert!(f.ledger.coverage(&f.sac, &Tier::IssuerSigned).is_none());
+}
+
+#[test]
+fn reporter_can_republish_to_restore_cadence() {
+    let f = listed();
+    f.env.ledger().set_sequence_number(1_000);
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &1_000,
+        &hash(&f.env, 1),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().timestamp(),
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    f.ledger.set_report_cadence(&100);
+    f.env.ledger().set_sequence_number(1_101);
+    assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_none());
+
+    f.env.ledger().set_timestamp(f.env.ledger().timestamp() + 5);
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().timestamp(),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(
+        f.ledger.report_due_ledger(&f.sac, &f.issuer),
+        Some(1_201)
+    );
+    assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_some());
+}
+
+#[test]
+fn cadence_is_ignored_when_disabled() {
+    let f = listed();
+    f.env.ledger().set_sequence_number(1_000);
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &1_000,
+        &hash(&f.env, 1),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().timestamp(),
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    f.env.ledger().set_sequence_number(100_000);
+    assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_some());
+}
