@@ -210,3 +210,241 @@ fn transfer_admin_without_new_admin_auth_fails() {
     assert!(res.is_err());
     assert_eq!(client.admin(), admin);
 }
+
+// ---- whitelist mode (#246) -------------------------------------------------
+
+#[test]
+fn whitelist_mode_defaults_off_and_admin_can_toggle() {
+    let (_env, _admin, client) = setup();
+    assert!(!client.whitelist_mode());
+    client.set_whitelist_mode(&true);
+    assert!(client.whitelist_mode());
+    client.set_whitelist_mode(&false);
+    assert!(!client.whitelist_mode());
+}
+
+#[test]
+fn whitelist_reporter_approves_and_unwhitelists() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    assert!(!client.is_whitelisted(&who));
+    client.whitelist_reporter(&who);
+    assert!(client.is_whitelisted(&who));
+    // Approving is not registering.
+    assert_eq!(client.role_of(&who), None);
+    client.unwhitelist_reporter(&who);
+    assert!(!client.is_whitelisted(&who));
+}
+
+#[test]
+fn unwhitelist_unknown_reporter_fails() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    let res = client.try_unwhitelist_reporter(&who);
+    assert_eq!(res, Err(Ok(RegistryError::NotWhitelisted.into())));
+}
+
+#[test]
+fn whitelist_mode_rejects_unapproved_new_reporter() {
+    let (env, _admin, client) = setup();
+    client.set_whitelist_mode(&true);
+    let who = Address::generate(&env);
+    let res = client.try_set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    assert_eq!(res, Err(Ok(RegistryError::NotWhitelisted.into())));
+    assert_eq!(client.role_of(&who), None);
+}
+
+#[test]
+fn whitelist_mode_allows_approved_new_reporter() {
+    let (env, _admin, client) = setup();
+    client.set_whitelist_mode(&true);
+    let who = Address::generate(&env);
+    client.whitelist_reporter(&who);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    assert_eq!(client.role_of(&who), Some(Role::Auditor));
+}
+
+#[test]
+fn whitelist_mode_still_updates_existing_reporter() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Transcriber, &String::from_str(&env, "vol"));
+    client.set_whitelist_mode(&true);
+    // Existing reporter is not whitelisted, but a role change is not a new
+    // registration.
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "auditor"));
+    assert_eq!(client.role_of(&who), Some(Role::Auditor));
+}
+
+#[test]
+fn unwhitelisting_does_not_revoke_existing_reporter() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.whitelist_reporter(&who);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.unwhitelist_reporter(&who);
+    assert_eq!(client.role_of(&who), Some(Role::Auditor));
+    assert!(!client.is_whitelisted(&who));
+}
+
+// ---- delegated staking (#243) ----------------------------------------------
+
+#[test]
+fn delegate_stake_locks_for_reporter() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    let new_stake = client.delegate_stake(&delegator, &reporter, &1_000);
+    assert_eq!(new_stake, 1_000);
+    assert_eq!(env.auths()[0].0, delegator);
+    assert_eq!(client.stake_of(&reporter), 1_000);
+    assert_eq!(client.delegated_stake_of(&reporter, &delegator), 1_000);
+}
+
+#[test]
+fn delegate_stake_accumulates_from_multiple_delegators() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&first, &reporter, &700);
+    client.delegate_stake(&second, &reporter, &300);
+    client.delegate_stake(&first, &reporter, &200);
+    assert_eq!(client.stake_of(&reporter), 1_200);
+    assert_eq!(client.delegated_stake_of(&reporter, &first), 900);
+    assert_eq!(client.delegated_stake_of(&reporter, &second), 300);
+}
+
+#[test]
+fn delegate_stake_requires_registered_reporter() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    let res = client.try_delegate_stake(&delegator, &reporter, &100);
+    assert_eq!(res, Err(Ok(RegistryError::ReporterNotFound.into())));
+    assert_eq!(client.stake_of(&reporter), 0);
+}
+
+#[test]
+fn delegate_stake_rejects_non_positive_amount() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    assert_eq!(
+        client.try_delegate_stake(&delegator, &reporter, &0),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+    assert_eq!(
+        client.try_delegate_stake(&delegator, &reporter, &-1),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+}
+
+#[test]
+fn delegate_stake_rejects_overflow() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&delegator, &reporter, &i128::MAX);
+    let res = client.try_delegate_stake(&delegator, &reporter, &1);
+    assert_eq!(res, Err(Ok(RegistryError::InvalidStakeAmount.into())));
+    assert_eq!(client.stake_of(&reporter), i128::MAX);
+}
+
+#[test]
+fn withdraw_delegated_stake_returns_only_own_amount() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&first, &reporter, &700);
+    client.delegate_stake(&second, &reporter, &300);
+    let remaining = client.withdraw_delegated_stake(&first, &reporter, &500);
+    assert_eq!(remaining, 500);
+    assert_eq!(env.auths()[0].0, first);
+    assert_eq!(client.stake_of(&reporter), 500);
+    assert_eq!(client.delegated_stake_of(&reporter, &first), 200);
+    assert_eq!(client.delegated_stake_of(&reporter, &second), 300);
+}
+
+#[test]
+fn withdraw_delegated_stake_rejects_more_than_delegated() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&delegator, &reporter, &100);
+    let res = client.try_withdraw_delegated_stake(&delegator, &reporter, &101);
+    assert_eq!(res, Err(Ok(RegistryError::InsufficientStake.into())));
+    // Nothing delegated at all also lands here.
+    let stranger = Address::generate(&env);
+    let res = client.try_withdraw_delegated_stake(&stranger, &reporter, &1);
+    assert_eq!(res, Err(Ok(RegistryError::InsufficientStake.into())));
+    assert_eq!(client.stake_of(&reporter), 100);
+}
+
+#[test]
+fn withdraw_delegated_stake_rejects_non_positive_amount() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&delegator, &reporter, &100);
+    assert_eq!(
+        client.try_withdraw_delegated_stake(&delegator, &reporter, &0),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+    assert_eq!(
+        client.try_withdraw_delegated_stake(&delegator, &reporter, &-1),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+}
+
+#[test]
+fn delegation_survives_revoke_so_delegator_can_withdraw() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&delegator, &reporter, &100);
+    client.revoke(&reporter);
+    assert_eq!(client.role_of(&reporter), None);
+    assert_eq!(client.stake_of(&reporter), 100);
+    assert_eq!(
+        client.withdraw_delegated_stake(&delegator, &reporter, &100),
+        0
+    );
+    assert_eq!(client.stake_of(&reporter), 0);
+}
+
+#[test]
+fn delegate_stake_requires_delegator_auth() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    env.mock_auths(&[]);
+    assert!(client
+        .try_delegate_stake(&delegator, &reporter, &100)
+        .is_err());
+    assert_eq!(client.stake_of(&reporter), 0);
+}
+
+#[test]
+fn withdraw_delegated_stake_requires_delegator_auth() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let delegator = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+    client.delegate_stake(&delegator, &reporter, &100);
+    env.mock_auths(&[]);
+    assert!(client
+        .try_withdraw_delegated_stake(&delegator, &reporter, &10)
+        .is_err());
+    assert_eq!(client.stake_of(&reporter), 100);
+}
