@@ -71,40 +71,25 @@
       }
     },
     {
-      "name": "native_supply_enabled",
+      "name": "coverage_snapshotted",
       "topics": [
-        "native_supply_enabled",
+        "coverage_snapshotted",
         "<contract>"
       ],
       "data": {
-        "token": "<contract>"
+        "coverage": {
+        "bps": 9900,
+        "report_as_of": 1700000000,
+        "reserves": 9900000000,
+        "supply": 10000000000,
+        "supply_ledger": 1000,
+        "supply_timestamp": 1700000000,
+        "tier": 3
+      },
+        "ledger": 1000,
+        "min_tier": 2,
+        "timestamp": 1700000000
       }
-    },
-    {
-      "name": "paused",
-      "topics": [
-        "paused"
-      ],
-      "data": {
-        "by": "<account>"
-      }
-    },
-    {
-      "name": "unpaused",
-      "topics": [
-        "unpaused"
-      ],
-      "data": {
-        "by": "<account>"
-      }
-    },
-    {
-      "name": "asset_delisted",
-      "topics": [
-        "asset_delisted",
-        "<contract>"
-      ],
-      "data": {}
     },
     {
       "name": "admin_transferred",

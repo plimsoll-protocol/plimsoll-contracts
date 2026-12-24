@@ -1,0 +1,50 @@
+{
+  "contract": "reporter-registry",
+  "events": [
+    {
+      "name": "reporter_set",
+      "topics": [
+        "reporter_set",
+        "<account>"
+      ],
+      "data": {
+        "name": "<string>",
+        "role": 1
+      }
+    },
+    {
+      "name": "reporter_api_key_set",
+      "topics": [
+        "reporter_api_key_set",
+        "<account>"
+      ],
+      "data": {
+        "api_key_hash": "<bytes32>"
+      }
+    },
+    {
+      "name": "reporter_api_key_cleared",
+      "topics": [
+        "reporter_api_key_cleared",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "reporter_revoked",
+      "topics": [
+        "reporter_revoked",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "admin_transferred",
+      "topics": [
+        "admin_transferred",
+        "<account>"
+      ],
+      "data": {}
+    }
+  ]
+}
