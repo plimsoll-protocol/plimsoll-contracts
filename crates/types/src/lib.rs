@@ -179,6 +179,31 @@ pub enum CoverageStatus {
     Paused,
 }
 
+/// Minimum ledgers between proposing and executing an administrative write in
+/// the reporter registry: 24 hours at 5-second ledgers.
+pub const ADMIN_ACTION_DELAY_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// An administrative write the reporter registry can queue behind the 24-hour
+/// time lock.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AdminAction {
+    SetReporter(Address, Role, String),
+    Revoke(Address),
+    SetStakeRequirement(Address, i128),
+    TopUpStake(Address, i128),
+    ReduceStake(Address, i128),
+    TransferAdmin(Address),
+}
+
+/// A queued administrative action and the first ledger at which it may run.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminAction {
+    pub action: AdminAction,
+    pub executable_at_ledger: u32,
+}
+
 /// A proposed contract upgrade and the first ledger at which it may execute.
 /// How concentrated one asset's counting reports are across reporters.
 #[contracttype]

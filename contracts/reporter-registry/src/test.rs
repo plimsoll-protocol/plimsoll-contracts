@@ -592,3 +592,118 @@ fn revoke_clears_stake_and_emits_stake_changed() {
     );
     assert_eq!(client.stake_of(&reporter), 0);
 }
+
+// ---- time-locked admin actions (#266) --------------------------------------
+
+#[test]
+fn proposed_admin_action_waits_for_the_24h_delay() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(1_000);
+    let reporter = Address::generate(&env);
+    let action = AdminAction::SetReporter(
+        reporter.clone(),
+        Role::Auditor,
+        String::from_str(&env, "Acme Audit"),
+    );
+    let id = client.propose_admin_action(&action);
+    assert_eq!(id, 1);
+    assert_eq!(client.role_of(&reporter), None);
+    let pending = client.get_admin_action(&id).unwrap();
+    assert_eq!(pending.executable_at_ledger, 1_000 + ADMIN_ACTION_DELAY_LEDGERS);
+
+    assert_eq!(
+        client.try_execute_admin_action(&id),
+        Err(Ok(RegistryError::AdminActionDelayNotElapsed.into()))
+    );
+    env.ledger()
+        .set_sequence_number(1_000 + ADMIN_ACTION_DELAY_LEDGERS);
+    client.execute_admin_action(&id);
+    assert_eq!(client.role_of(&reporter), Some(Role::Auditor));
+    assert_eq!(client.get_admin_action(&id), None);
+}
+
+#[test]
+fn admin_action_delay_is_one_day() {
+    assert_eq!(ADMIN_ACTION_DELAY_LEDGERS, 17_280);
+}
+
+#[test]
+fn cancel_admin_action_removes_it() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let id = client.propose_admin_action(&AdminAction::Revoke(reporter.clone()));
+    client.cancel_admin_action(&id);
+    assert_eq!(client.get_admin_action(&id), None);
+    assert_eq!(
+        client.try_execute_admin_action(&id),
+        Err(Ok(RegistryError::AdminActionNotFound.into()))
+    );
+    assert_eq!(
+        client.try_cancel_admin_action(&id),
+        Err(Ok(RegistryError::AdminActionNotFound.into()))
+    );
+}
+
+#[test]
+fn proposed_admin_action_validates_payload() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    assert_eq!(
+        client.try_propose_admin_action(&AdminAction::SetReporter(
+            reporter.clone(),
+            Role::Auditor,
+            String::from_str(&env, ""),
+        )),
+        Err(Ok(RegistryError::InvalidName.into()))
+    );
+    assert_eq!(
+        client.try_propose_admin_action(&AdminAction::TopUpStake(reporter.clone(), 0)),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+    let stake_asset = Address::generate(&env);
+    assert_eq!(
+        client.try_propose_admin_action(&AdminAction::SetStakeRequirement(stake_asset, -1)),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+}
+
+#[test]
+fn queued_stake_and_transfer_actions_apply_after_delay() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(2_000);
+    let reporter = Address::generate(&env);
+    let stake_asset = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "a"));
+
+    let requirement =
+        client.propose_admin_action(&AdminAction::SetStakeRequirement(stake_asset, 100));
+    let top_up = client.propose_admin_action(&AdminAction::TopUpStake(reporter.clone(), 10));
+    let reduce = client.propose_admin_action(&AdminAction::ReduceStake(reporter.clone(), 4));
+    let next_admin = Address::generate(&env);
+    let transfer =
+        client.propose_admin_action(&AdminAction::TransferAdmin(next_admin.clone()));
+    env.ledger()
+        .set_sequence_number(2_000 + ADMIN_ACTION_DELAY_LEDGERS);
+    client.execute_admin_action(&requirement);
+    client.execute_admin_action(&top_up);
+    client.execute_admin_action(&reduce);
+    client.execute_admin_action(&transfer);
+    assert_eq!(client.stake_of(&reporter), 6);
+    assert_eq!(client.min_stake_stroops(), 100);
+    assert_eq!(client.admin(), next_admin);
+}
+
+#[test]
+fn queued_revoke_removes_reporter_after_delay() {
+    let (env, _admin, client) = setup();
+    env.ledger().set_sequence_number(3_000);
+    let reporter = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "a"));
+    let id = client.propose_admin_action(&AdminAction::Revoke(reporter.clone()));
+    env.ledger()
+        .set_sequence_number(3_000 + ADMIN_ACTION_DELAY_LEDGERS);
+    client.execute_admin_action(&id);
+    assert_eq!(client.role_of(&reporter), None);
+}

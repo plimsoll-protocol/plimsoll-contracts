@@ -3,8 +3,9 @@
 #![no_std]
 
 use plimsoll_types::{
-    PendingUpgrade, ReporterInfo, ReporterMetadata, Role, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    AdminAction, PendingAdminAction, PendingUpgrade, ReporterInfo, ReporterMetadata, Role,
+    ADMIN_ACTION_DELAY_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,
+    PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error,
@@ -25,6 +26,8 @@ enum DataKey {
     Metadata(Address),
     Stake(Address),
     PendingUpgrade,
+    PendingAdminAction(u64),
+    AdminActionSeq,
 }
 
 #[contracterror]
@@ -39,6 +42,8 @@ pub enum RegistryError {
     InvalidStakeAmount = 6,
     InsufficientStake = 7,
     ReporterAlreadyRegistered = 8,
+    AdminActionNotFound = 9,
+    AdminActionDelayNotElapsed = 10,
 }
 
 #[contractevent]
@@ -111,6 +116,28 @@ pub struct UpgradeExecuted {
 pub struct UpgradeCancelled {
     #[topic]
     pub wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminActionProposed {
+    #[topic]
+    pub action_id: u64,
+    pub executable_at_ledger: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminActionExecuted {
+    #[topic]
+    pub action_id: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminActionCancelled {
+    #[topic]
+    pub action_id: u64,
 }
 
 #[contract]
@@ -193,6 +220,104 @@ fn write_stake(env: &Env, reporter: &Address, old_stake: i128, new_stake: i128) 
     .publish(env);
 }
 
+fn apply_set_stake_requirement(env: &Env, stake_asset: Address, min_stake_stroops: i128) {
+    if min_stake_stroops < 0 {
+        panic_with_error!(env, RegistryError::InvalidStakeAmount);
+    }
+    env.storage()
+        .instance()
+        .set(&DataKey::StakeAsset, &stake_asset);
+    env.storage()
+        .instance()
+        .set(&DataKey::MinStakeStroops, &min_stake_stroops);
+    bump_instance(env);
+    StakeRequirementSet {
+        stake_asset,
+        min_stake_stroops,
+    }
+    .publish(env);
+}
+
+fn apply_set_reporter(env: &Env, reporter: Address, role: Role, name: String) {
+    if name.is_empty() || name.len() > MAX_NAME_LEN {
+        panic_with_error!(env, RegistryError::InvalidName);
+    }
+    let key = DataKey::Reporter(reporter.clone());
+    let added_at = env
+        .storage()
+        .persistent()
+        .get::<_, ReporterInfo>(&key)
+        .map(|existing| existing.added_at)
+        .unwrap_or_else(|| env.ledger().timestamp());
+    let info = ReporterInfo {
+        role,
+        name: name.clone(),
+        added_at,
+    };
+    env.storage().persistent().set(&key, &info);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    bump_instance(env);
+    ReporterSet {
+        reporter,
+        role,
+        name,
+    }
+    .publish(env);
+}
+
+fn apply_revoke(env: &Env, reporter: Address) {
+    require_registered(env, &reporter);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Reporter(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Metadata(reporter.clone()));
+    let stake_key = DataKey::Stake(reporter.clone());
+    if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
+        env.storage().persistent().remove(&stake_key);
+        if old_stake > 0 {
+            StakeChanged {
+                reporter: reporter.clone(),
+                old_stake,
+                new_stake: 0,
+            }
+            .publish(env);
+        }
+    }
+    bump_instance(env);
+    ReporterRevoked { reporter }.publish(env);
+}
+
+fn apply_top_up_stake(env: &Env, reporter: Address, amount: i128) -> i128 {
+    require_registered(env, &reporter);
+    if amount <= 0 {
+        panic_with_error!(env, RegistryError::InvalidStakeAmount);
+    }
+    let old_stake = read_stake(env, &reporter);
+    let new_stake = old_stake
+        .checked_add(amount)
+        .unwrap_or_else(|| panic_with_error!(env, RegistryError::InvalidStakeAmount));
+    write_stake(env, &reporter, old_stake, new_stake);
+    new_stake
+}
+
+fn apply_reduce_stake(env: &Env, reporter: Address, amount: i128) -> i128 {
+    require_registered(env, &reporter);
+    if amount <= 0 {
+        panic_with_error!(env, RegistryError::InvalidStakeAmount);
+    }
+    let old_stake = read_stake(env, &reporter);
+    if amount > old_stake {
+        panic_with_error!(env, RegistryError::InsufficientStake);
+    }
+    let new_stake = old_stake - amount;
+    write_stake(env, &reporter, old_stake, new_stake);
+    new_stake
+}
+
 #[contractimpl]
 impl ReporterRegistry {
     pub fn __constructor(env: Env, admin: Address) {
@@ -206,21 +331,7 @@ impl ReporterRegistry {
 
     pub fn set_stake_requirement(env: Env, stake_asset: Address, min_stake_stroops: i128) {
         admin(&env).require_auth();
-        if min_stake_stroops < 0 {
-            panic_with_error!(&env, RegistryError::InvalidStakeAmount);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::StakeAsset, &stake_asset);
-        env.storage()
-            .instance()
-            .set(&DataKey::MinStakeStroops, &min_stake_stroops);
-        bump_instance(&env);
-        StakeRequirementSet {
-            stake_asset,
-            min_stake_stroops,
-        }
-        .publish(&env);
+        apply_set_stake_requirement(&env, stake_asset, min_stake_stroops);
     }
 
     pub fn min_stake_stroops(env: Env) -> i128 {
@@ -267,88 +378,24 @@ impl ReporterRegistry {
     /// Add a reporter, or change an existing reporter's role and name.
     pub fn set_reporter(env: Env, reporter: Address, role: Role, name: String) {
         admin(&env).require_auth();
-        if name.is_empty() || name.len() > MAX_NAME_LEN {
-            panic_with_error!(&env, RegistryError::InvalidName);
-        }
-        let key = DataKey::Reporter(reporter.clone());
-        let added_at = env
-            .storage()
-            .persistent()
-            .get::<_, ReporterInfo>(&key)
-            .map(|existing| existing.added_at)
-            .unwrap_or_else(|| env.ledger().timestamp());
-        let info = ReporterInfo {
-            role,
-            name: name.clone(),
-            added_at,
-        };
-        env.storage().persistent().set(&key, &info);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
-        bump_instance(&env);
-        ReporterSet {
-            reporter,
-            role,
-            name,
-        }
-        .publish(&env);
+        apply_set_reporter(&env, reporter, role, name);
     }
 
     pub fn revoke(env: Env, reporter: Address) {
         admin(&env).require_auth();
-        require_registered(&env, &reporter);
-        env.storage()
-            .persistent()
-            .remove(&DataKey::Reporter(reporter.clone()));
-        env.storage()
-            .persistent()
-            .remove(&DataKey::Metadata(reporter.clone()));
-        let stake_key = DataKey::Stake(reporter.clone());
-        if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
-            env.storage().persistent().remove(&stake_key);
-            if old_stake > 0 {
-                StakeChanged {
-                    reporter: reporter.clone(),
-                    old_stake,
-                    new_stake: 0,
-                }
-                .publish(&env);
-            }
-        }
-        bump_instance(&env);
-        ReporterRevoked { reporter }.publish(&env);
+        apply_revoke(&env, reporter);
     }
 
     /// Top up a registered reporter's tracked stake by `amount`.
     pub fn top_up_stake(env: Env, reporter: Address, amount: i128) -> i128 {
         admin(&env).require_auth();
-        require_registered(&env, &reporter);
-        if amount <= 0 {
-            panic_with_error!(&env, RegistryError::InvalidStakeAmount);
-        }
-        let old_stake = read_stake(&env, &reporter);
-        let new_stake = old_stake
-            .checked_add(amount)
-            .unwrap_or_else(|| panic_with_error!(&env, RegistryError::InvalidStakeAmount));
-        write_stake(&env, &reporter, old_stake, new_stake);
-        new_stake
+        apply_top_up_stake(&env, reporter, amount)
     }
 
     /// Reduce a registered reporter's tracked stake by `amount`.
     pub fn reduce_stake(env: Env, reporter: Address, amount: i128) -> i128 {
         admin(&env).require_auth();
-        require_registered(&env, &reporter);
-        if amount <= 0 {
-            panic_with_error!(&env, RegistryError::InvalidStakeAmount);
-        }
-        let old_stake = read_stake(&env, &reporter);
-        if amount > old_stake {
-            panic_with_error!(&env, RegistryError::InsufficientStake);
-        }
-        let new_stake = old_stake - amount;
-        write_stake(&env, &reporter, old_stake, new_stake);
-        new_stake
+        apply_reduce_stake(&env, reporter, amount)
     }
 
     /// A reporter's tracked stake, or `0` when none is recorded.
@@ -429,6 +476,128 @@ impl ReporterRegistry {
                 .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         }
         info
+    }
+
+    /// Queue an administrative write to run after the 24-hour time lock.
+    pub fn propose_admin_action(env: Env, action: AdminAction) -> u64 {
+        admin(&env).require_auth();
+        match &action {
+            AdminAction::SetReporter(_, _, name) => {
+                if name.is_empty() || name.len() > MAX_NAME_LEN {
+                    panic_with_error!(&env, RegistryError::InvalidName);
+                }
+            }
+            AdminAction::SetStakeRequirement(_, min_stake_stroops) => {
+                if *min_stake_stroops < 0 {
+                    panic_with_error!(&env, RegistryError::InvalidStakeAmount);
+                }
+            }
+            AdminAction::TopUpStake(_, amount) | AdminAction::ReduceStake(_, amount) => {
+                if *amount <= 0 {
+                    panic_with_error!(&env, RegistryError::InvalidStakeAmount);
+                }
+            }
+            AdminAction::Revoke(_) | AdminAction::TransferAdmin(_) => {}
+        }
+        let action_id = env
+            .storage()
+            .instance()
+            .get::<_, u64>(&DataKey::AdminActionSeq)
+            .unwrap_or(0)
+            .checked_add(1)
+            .expect("admin action id overflows u64");
+        let executable_at_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(ADMIN_ACTION_DELAY_LEDGERS);
+        env.storage()
+            .instance()
+            .set(&DataKey::AdminActionSeq, &action_id);
+        let key = DataKey::PendingAdminAction(action_id);
+        env.storage()
+            .persistent()
+            .set(&key, &PendingAdminAction {
+                action,
+                executable_at_ledger,
+            });
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        bump_instance(&env);
+        AdminActionProposed {
+            action_id,
+            executable_at_ledger,
+        }
+        .publish(&env);
+        action_id
+    }
+
+    /// Apply a queued administrative write once its 24-hour delay has passed.
+    pub fn execute_admin_action(env: Env, action_id: u64) {
+        admin(&env).require_auth();
+        let key = DataKey::PendingAdminAction(action_id);
+        let pending = match env
+            .storage()
+            .persistent()
+            .get::<_, PendingAdminAction>(&key)
+        {
+            Some(pending) => pending,
+            None => panic_with_error!(&env, RegistryError::AdminActionNotFound),
+        };
+        if env.ledger().sequence() < pending.executable_at_ledger {
+            panic_with_error!(&env, RegistryError::AdminActionDelayNotElapsed);
+        }
+        match pending.action.clone() {
+            AdminAction::SetReporter(reporter, role, name) => {
+                apply_set_reporter(&env, reporter, role, name)
+            }
+            AdminAction::Revoke(reporter) => apply_revoke(&env, reporter),
+            AdminAction::SetStakeRequirement(stake_asset, min_stake_stroops) => {
+                apply_set_stake_requirement(&env, stake_asset, min_stake_stroops)
+            }
+            AdminAction::TopUpStake(reporter, amount) => {
+                apply_top_up_stake(&env, reporter, amount);
+            }
+            AdminAction::ReduceStake(reporter, amount) => {
+                apply_reduce_stake(&env, reporter, amount);
+            }
+            AdminAction::TransferAdmin(new_admin) => {
+                new_admin.require_auth();
+                env.storage().instance().set(&DataKey::Admin, &new_admin);
+                bump_instance(&env);
+                AdminTransferred { new_admin }.publish(&env);
+            }
+        }
+        env.storage().persistent().remove(&key);
+        bump_instance(&env);
+        AdminActionExecuted { action_id }.publish(&env);
+    }
+
+    /// Cancel a queued administrative write before it runs.
+    pub fn cancel_admin_action(env: Env, action_id: u64) {
+        admin(&env).require_auth();
+        let key = DataKey::PendingAdminAction(action_id);
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, RegistryError::AdminActionNotFound);
+        }
+        env.storage().persistent().remove(&key);
+        bump_instance(&env);
+        AdminActionCancelled { action_id }.publish(&env);
+    }
+
+    /// Read a queued administrative write by id.
+    pub fn get_admin_action(env: Env, action_id: u64) -> Option<PendingAdminAction> {
+        let key = DataKey::PendingAdminAction(action_id);
+        let pending = env
+            .storage()
+            .persistent()
+            .get::<_, PendingAdminAction>(&key);
+        if pending.is_some() {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        }
+        pending
     }
 
     pub fn transfer_admin(env: Env, new_admin: Address) {
