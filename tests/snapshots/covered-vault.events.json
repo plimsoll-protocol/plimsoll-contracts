@@ -8,19 +8,7 @@
         "<account>"
       ],
       "data": {
-        "amount": 400000000,
-        "balance_after": 400000000
-      }
-    },
-    {
-      "name": "withdrawal_queued",
-      "topics": [
-        "withdrawal_queued",
-        "<account>"
-      ],
-      "data": {
-        "amount": 100000000,
-        "available_at": 1700000000
+        "amount": 400000000
       }
     },
     {
@@ -30,26 +18,8 @@
         "<account>"
       ],
       "data": {
-        "amount": 100000000,
-        "balance_after": 300000000
+        "amount": 100000000
       }
-    },
-    {
-      "name": "vault_admin_proposed",
-      "topics": [
-        "vault_admin_proposed",
-        "<account>"
-      ],
-      "data": {}
-    },
-    {
-      "name": "vault_admin_transferred",
-      "topics": [
-        "vault_admin_transferred",
-        "<account>",
-        "<account>"
-      ],
-      "data": {}
     }
   ]
 }
