@@ -4,8 +4,9 @@
 #![no_std]
 
 use plimsoll_types::{
-    coverage_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
-    RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier,
+    coverage_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo, DiversityScore,
+    PendingUpgrade, RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot,
+    SupplyTokenClient, Tier,
     INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
     PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
@@ -29,6 +30,10 @@ pub const MAX_SUPPLY_LEDGER_AGE: u32 = 720;
 
 /// Most asset-reporter pairs one `asset_reporter_pairs` call returns.
 pub const MAX_PAIRS_PER_CALL: u32 = 50;
+
+/// A single reporter holding more than this share of reported reserves is
+/// penalised by `reporter_diversity` (80%).
+pub const DIVERSITY_THRESHOLD_BPS: u32 = 8_000;
 
 #[contracttype]
 #[derive(Clone)]
@@ -929,6 +934,65 @@ impl CoverageLedger {
             return CoverageStatus::Uncovered;
         }
         CoverageStatus::Covered(CoveredInfo { bps: coverage.bps })
+    }
+
+    /// How concentrated this asset's counting reports are. Each reporter
+    /// contributes their freshest counting report across all tiers; the
+    /// largest reporter's share above 80% sets `penalised`.
+    pub fn reporter_diversity(env: Env, sac: Address) -> Option<DiversityScore> {
+        let resolved = read_persistent::<Address>(&env, &DataKey::Alias(sac.clone()))
+            .unwrap_or_else(|| sac.clone());
+        let registry = RegistryClient::new(&env, &registry(&env));
+        let mut per_reporter: Vec<(Address, ReserveReport)> = Vec::new(&env);
+        for tier in Tier::ALL_DESC {
+            for report in reports_at(&env, &resolved, tier).iter() {
+                if !counts(&registry, &report) {
+                    continue;
+                }
+                let mut found = false;
+                for i in 0..per_reporter.len() {
+                    let (who, current) = per_reporter.get(i).unwrap();
+                    if who == report.reporter {
+                        found = true;
+                        if report.as_of > current.as_of
+                            || (report.as_of == current.as_of && report.tier > current.tier)
+                        {
+                            per_reporter.set(i, (who, report.clone()));
+                        }
+                        break;
+                    }
+                }
+                if !found {
+                    per_reporter.push_back((report.reporter.clone(), report));
+                }
+            }
+        }
+        if per_reporter.is_empty() {
+            return None;
+        }
+        let mut total: i128 = 0;
+        let mut largest: i128 = 0;
+        for (_, report) in per_reporter.iter() {
+            total = total.saturating_add(report.amount);
+            if report.amount > largest {
+                largest = report.amount;
+            }
+        }
+        if total <= 0 {
+            return Some(DiversityScore {
+                reporters: per_reporter.len(),
+                largest_share_bps: 0,
+                score_bps: 10_000,
+                penalised: false,
+            });
+        }
+        let largest_share_bps = coverage_bps(largest, total);
+        Some(DiversityScore {
+            reporters: per_reporter.len(),
+            largest_share_bps,
+            score_bps: 10_000u32.saturating_sub(largest_share_bps),
+            penalised: largest_share_bps > DIVERSITY_THRESHOLD_BPS,
+        })
     }
 
     /// Stop recording figures and answering `is_covered` during an incident.

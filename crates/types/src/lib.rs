@@ -180,6 +180,16 @@ pub enum CoverageStatus {
 }
 
 /// A proposed contract upgrade and the first ledger at which it may execute.
+/// How concentrated one asset's counting reports are across reporters.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiversityScore {
+    pub reporters: u32,
+    pub largest_share_bps: u32,
+    pub score_bps: u32,
+    pub penalised: bool,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingUpgrade {

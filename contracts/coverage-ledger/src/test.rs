@@ -2664,3 +2664,101 @@ fn a_failing_native_query_without_a_snapshot_is_uncovered() {
         CoverageStatus::Uncovered
     );
 }
+
+// ---- reporter diversity score (#265) --------------------------------------
+
+#[test]
+fn diversity_is_none_without_counting_reports() {
+    let f = listed();
+    assert_eq!(f.ledger.reporter_diversity(&f.sac), None);
+}
+
+#[test]
+fn diversity_penalises_a_single_reporter() {
+    let f = listed();
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().sequence(),
+        &BytesN::from_array(&f.env, &[1; 32]),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().timestamp(),
+        &BytesN::from_array(&f.env, &[2; 32]),
+        &String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+    );
+    let score = f.ledger.reporter_diversity(&f.sac).unwrap();
+    assert_eq!(score.reporters, 1);
+    assert_eq!(score.largest_share_bps, 10_000);
+    assert_eq!(score.score_bps, 0);
+    assert!(score.penalised);
+}
+
+#[test]
+fn diversity_does_not_penalise_balanced_reporters() {
+    let f = listed();
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().sequence(),
+        &BytesN::from_array(&f.env, &[1; 32]),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(500 * UNIT),
+        &f.env.ledger().timestamp(),
+        &BytesN::from_array(&f.env, &[2; 32]),
+        &String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+    );
+    f.ledger.post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(500 * UNIT),
+        &f.env.ledger().timestamp(),
+        &BytesN::from_array(&f.env, &[3; 32]),
+        &String::from_str(&f.env, "https://audit.example/report.pdf"),
+    );
+    let score = f.ledger.reporter_diversity(&f.sac).unwrap();
+    assert_eq!(score.reporters, 2);
+    assert_eq!(score.largest_share_bps, 5_000);
+    assert_eq!(score.score_bps, 5_000);
+    assert!(!score.penalised);
+}
+
+#[test]
+fn diversity_penalises_above_eighty_percent() {
+    let f = listed();
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &f.env.ledger().sequence(),
+        &BytesN::from_array(&f.env, &[1; 32]),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(850 * UNIT),
+        &f.env.ledger().timestamp(),
+        &BytesN::from_array(&f.env, &[2; 32]),
+        &String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+    );
+    f.ledger.post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(150 * UNIT),
+        &f.env.ledger().timestamp(),
+        &BytesN::from_array(&f.env, &[3; 32]),
+        &String::from_str(&f.env, "https://audit.example/report.pdf"),
+    );
+    let score = f.ledger.reporter_diversity(&f.sac).unwrap();
+    assert_eq!(score.largest_share_bps, 8_500);
+    assert_eq!(score.score_bps, 1_500);
+    assert!(score.penalised);
+}
