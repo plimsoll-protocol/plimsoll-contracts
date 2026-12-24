@@ -4,9 +4,10 @@
 #![no_std]
 
 use plimsoll_types::{
-    coverage_bps, AssetRecord, Coverage, PendingUpgrade, RegistryClient, ReserveReport, Role,
-    SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS,
-    MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    coverage_bps, AssetRecord, Coverage, PendingUpgrade, RegistryClient, ReserveEntry,
+    ReserveReport, Role, SupplySnapshot, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
@@ -58,6 +59,7 @@ pub enum LedgerError {
     TooManyReporters = 13,
     UpgradeNotProposed = 14,
     UpgradeDelayNotElapsed = 15,
+    EmptyBatch = 16,
 }
 
 #[contractevent]
@@ -324,6 +326,101 @@ fn reclaim_slots(
     kept
 }
 
+/// Validate and store one reserve report. The caller has already authorised
+/// `reporter` and checked any batch-level rule.
+fn post_reserve_inner(
+    env: &Env,
+    reporter: &Address,
+    sac: Address,
+    amount: i128,
+    as_of: u64,
+    doc_hash: BytesN<32>,
+    doc_uri: String,
+) -> Tier {
+    let asset = require_listed(env, &sac);
+    let tier = if *reporter == asset.issuer {
+        Tier::IssuerSigned
+    } else {
+        match RegistryClient::new(env, &registry(env)).role_of(reporter) {
+            Some(Role::Auditor) => Tier::AuditorSigned,
+            Some(Role::Transcriber) => Tier::Transcribed,
+            _ => panic_with_error!(env, LedgerError::NotReporter),
+        }
+    };
+    if amount < 0 {
+        panic_with_error!(env, LedgerError::InvalidAmount);
+    }
+    if doc_uri.is_empty() || doc_uri.len() > MAX_URI_LEN {
+        panic_with_error!(env, LedgerError::InvalidUri);
+    }
+    let now = env.ledger().timestamp();
+    if as_of > now {
+        panic_with_error!(env, LedgerError::FutureTimestamp);
+    }
+    // A figure typed in whole units instead of the asset's smallest unit is
+    // 10,000,000 times too small, and the asset then reads as uncovered --
+    // the same reading as backing that has genuinely gone. Refuse rather
+    // than publish an ambiguity like that. Zero is exempt: no reserves at
+    // all is a real statement and cannot come from a unit slip.
+    if amount != 0 {
+        if let Some(supply) = read_persistent::<SupplySnapshot>(env, &DataKey::Supply(sac.clone()))
+        {
+            // With no supply there is nothing to judge the figure against,
+            // and coverage_bps reports u32::MAX for it.
+            if supply.amount > 0 {
+                let bps = coverage_bps(amount, supply.amount);
+                if !(MIN_PLAUSIBLE_BPS..=MAX_PLAUSIBLE_BPS).contains(&bps) {
+                    panic_with_error!(env, LedgerError::ImplausibleAmount);
+                }
+            }
+        }
+    }
+
+    migrate_legacy(env, &sac, tier);
+    // Staleness is per reporter: another reporter's figure at this tier,
+    // however recent, does not stop this one being recorded.
+    let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
+    if let Some(previous) = read_persistent::<ReserveReport>(env, &key) {
+        if as_of <= previous.as_of {
+            panic_with_error!(env, LedgerError::StaleReport);
+        }
+    }
+    let mut index = reporters(env, &sac, tier);
+    if !index.contains(reporter) {
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            let registry_client = RegistryClient::new(env, &registry(env));
+            index = reclaim_slots(env, &registry_client, &sac, tier, &index);
+        }
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            panic_with_error!(env, LedgerError::TooManyReporters);
+        }
+        index.push_back(reporter.clone());
+        write_persistent(env, &DataKey::Reporters(sac.clone(), tier), &index);
+    }
+    let report = ReserveReport {
+        amount,
+        as_of,
+        posted_at: now,
+        tier,
+        reporter: reporter.clone(),
+        doc_hash: doc_hash.clone(),
+        doc_uri: doc_uri.clone(),
+    };
+    write_persistent(env, &key, &report);
+    bump_instance(env);
+    ReservePosted {
+        sac,
+        tier,
+        amount,
+        as_of,
+        reporter: reporter.clone(),
+        doc_hash,
+        doc_uri,
+    }
+    .publish(env);
+    tier
+}
+
 #[contractimpl]
 impl CoverageLedger {
     pub fn __constructor(env: Env, admin: Address, registry: Address) {
@@ -426,89 +523,30 @@ impl CoverageLedger {
         doc_uri: String,
     ) -> Tier {
         reporter.require_auth();
-        let asset = require_listed(&env, &sac);
-        let tier = if reporter == asset.issuer {
-            Tier::IssuerSigned
-        } else {
-            match RegistryClient::new(&env, &registry(&env)).role_of(&reporter) {
-                Some(Role::Auditor) => Tier::AuditorSigned,
-                Some(Role::Transcriber) => Tier::Transcribed,
-                _ => panic_with_error!(&env, LedgerError::NotReporter),
-            }
-        };
-        if amount < 0 {
-            panic_with_error!(&env, LedgerError::InvalidAmount);
-        }
-        if doc_uri.is_empty() || doc_uri.len() > MAX_URI_LEN {
-            panic_with_error!(&env, LedgerError::InvalidUri);
-        }
-        let now = env.ledger().timestamp();
-        if as_of > now {
-            panic_with_error!(&env, LedgerError::FutureTimestamp);
-        }
-        // A figure typed in whole units instead of the asset's smallest unit is
-        // 10,000,000 times too small, and the asset then reads as uncovered --
-        // the same reading as backing that has genuinely gone. Refuse rather
-        // than publish an ambiguity like that. Zero is exempt: no reserves at
-        // all is a real statement and cannot come from a unit slip.
-        if amount != 0 {
-            if let Some(supply) =
-                read_persistent::<SupplySnapshot>(&env, &DataKey::Supply(sac.clone()))
-            {
-                // With no supply there is nothing to judge the figure against,
-                // and coverage_bps reports u32::MAX for it.
-                if supply.amount > 0 {
-                    let bps = coverage_bps(amount, supply.amount);
-                    if !(MIN_PLAUSIBLE_BPS..=MAX_PLAUSIBLE_BPS).contains(&bps) {
-                        panic_with_error!(&env, LedgerError::ImplausibleAmount);
-                    }
-                }
-            }
-        }
+        post_reserve_inner(&env, &reporter, sac, amount, as_of, doc_hash, doc_uri)
+    }
 
-        migrate_legacy(&env, &sac, tier);
-        // Staleness is per reporter: another reporter's figure at this tier,
-        // however recent, does not stop this one being recorded.
-        let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
-        if let Some(previous) = read_persistent::<ReserveReport>(&env, &key) {
-            if as_of <= previous.as_of {
-                panic_with_error!(&env, LedgerError::StaleReport);
-            }
+    /// Record several reserve reports in one transaction. Each entry is
+    /// validated and stored as `post_reserve` would, in order, and one
+    /// `reserve_posted` event is emitted per stored entry.
+    pub fn post_reserves(env: Env, reporter: Address, entries: Vec<ReserveEntry>) -> Vec<Tier> {
+        reporter.require_auth();
+        if entries.is_empty() {
+            panic_with_error!(&env, LedgerError::EmptyBatch);
         }
-        let mut index = reporters(&env, &sac, tier);
-        if !index.contains(&reporter) {
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                let registry = RegistryClient::new(&env, &registry(&env));
-                index = reclaim_slots(&env, &registry, &sac, tier, &index);
-            }
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                panic_with_error!(&env, LedgerError::TooManyReporters);
-            }
-            index.push_back(reporter.clone());
-            write_persistent(&env, &DataKey::Reporters(sac.clone(), tier), &index);
+        let mut tiers = Vec::new(&env);
+        for entry in entries.iter() {
+            tiers.push_back(post_reserve_inner(
+                &env,
+                &reporter,
+                entry.sac,
+                entry.amount,
+                entry.as_of,
+                entry.doc_hash,
+                entry.doc_uri,
+            ));
         }
-        let report = ReserveReport {
-            amount,
-            as_of,
-            posted_at: now,
-            tier,
-            reporter: reporter.clone(),
-            doc_hash: doc_hash.clone(),
-            doc_uri: doc_uri.clone(),
-        };
-        write_persistent(&env, &key, &report);
-        bump_instance(&env);
-        ReservePosted {
-            sac,
-            tier,
-            amount,
-            as_of,
-            reporter,
-            doc_hash,
-            doc_uri,
-        }
-        .publish(&env);
-        tier
+        tiers
     }
 
     pub fn get_asset(env: Env, sac: Address) -> Option<AssetRecord> {

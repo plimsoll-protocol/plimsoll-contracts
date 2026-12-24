@@ -1680,3 +1680,209 @@ fn a_new_proposal_restarts_the_clock() {
         Err(Ok(LedgerError::UpgradeDelayNotElapsed.into()))
     );
 }
+
+// ---- post_reserves batch (#244) --------------------------------------------
+
+#[test]
+fn post_reserves_stores_each_entry_and_returns_tiers() {
+    let f = listed();
+    let seq = f.env.ledger().sequence();
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &seq, &hash(&f.env, 1));
+    let entries = Vec::from_array(
+        &f.env,
+        [
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 1_000 * UNIT,
+                as_of: T0 - 10,
+                doc_hash: hash(&f.env, 2),
+                doc_uri: uri(&f.env),
+            },
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 900 * UNIT,
+                as_of: T0 - 5,
+                doc_hash: hash(&f.env, 3),
+                doc_uri: uri(&f.env),
+            },
+        ],
+    );
+    let tiers = f.ledger.post_reserves(&f.issuer, &entries);
+    assert_eq!(
+        tiers,
+        Vec::from_array(&f.env, [Tier::IssuerSigned, Tier::IssuerSigned])
+    );
+    let issuer_report = f
+        .ledger
+        .get_report(&f.sac, &Tier::IssuerSigned)
+        .expect("issuer report stored");
+    assert_eq!(issuer_report.amount, 900 * UNIT);
+    assert_eq!(issuer_report.as_of, T0 - 5);
+    assert_eq!(f.ledger.get_reports(&f.sac).len(), 1);
+}
+
+#[test]
+fn post_reserves_emits_one_event_per_entry() {
+    let f = listed();
+    let entries = Vec::from_array(
+        &f.env,
+        [
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 1_000 * UNIT,
+                as_of: T0 - 10,
+                doc_hash: hash(&f.env, 2),
+                doc_uri: uri(&f.env),
+            },
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 900 * UNIT,
+                as_of: T0 - 5,
+                doc_hash: hash(&f.env, 3),
+                doc_uri: uri(&f.env),
+            },
+        ],
+    );
+    f.ledger.post_reserves(&f.issuer, &entries);
+    let emitted = f
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f.ledger.address)
+        .events()
+        .len();
+    assert_eq!(emitted, 2);
+    let (_, data) = last_ledger_event(&f);
+    assert_eq!(
+        i128::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "amount")).unwrap()).unwrap(),
+        900 * UNIT
+    );
+}
+
+#[test]
+fn post_reserves_rejects_empty_batch() {
+    let f = listed();
+    let entries: Vec<ReserveEntry> = Vec::new(&f.env);
+    let res = f.ledger.try_post_reserves(&f.issuer, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::EmptyBatch.into())));
+}
+
+#[test]
+fn post_reserves_reverts_when_an_entry_fails() {
+    let f = listed();
+    let entries = Vec::from_array(
+        &f.env,
+        [
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 1_000 * UNIT,
+                as_of: T0,
+                doc_hash: hash(&f.env, 2),
+                doc_uri: uri(&f.env),
+            },
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: -1,
+                as_of: T0,
+                doc_hash: hash(&f.env, 3),
+                doc_uri: uri(&f.env),
+            },
+        ],
+    );
+    let res = f.ledger.try_post_reserves(&f.issuer, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::InvalidAmount.into())));
+    assert_eq!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned), None);
+}
+
+#[test]
+fn post_reserves_rejects_repeated_as_of_for_the_same_reporter_and_tier() {
+    let f = listed();
+    let entries = Vec::from_array(
+        &f.env,
+        [
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 1_000 * UNIT,
+                as_of: T0,
+                doc_hash: hash(&f.env, 2),
+                doc_uri: uri(&f.env),
+            },
+            ReserveEntry {
+                sac: f.sac.clone(),
+                amount: 1_000 * UNIT,
+                as_of: T0,
+                doc_hash: hash(&f.env, 3),
+                doc_uri: uri(&f.env),
+            },
+        ],
+    );
+    let res = f.ledger.try_post_reserves(&f.issuer, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::StaleReport.into())));
+    assert_eq!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned), None);
+}
+
+#[test]
+fn post_reserves_requires_listed_asset_and_reporter_role() {
+    let f = listed();
+    let unknown_sac = Address::generate(&f.env);
+    let entries = Vec::from_array(
+        &f.env,
+        [ReserveEntry {
+            sac: unknown_sac,
+            amount: 1_000 * UNIT,
+            as_of: T0,
+            doc_hash: hash(&f.env, 2),
+            doc_uri: uri(&f.env),
+        }],
+    );
+    let res = f.ledger.try_post_reserves(&f.issuer, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::AssetNotListed.into())));
+
+    let stranger = Address::generate(&f.env);
+    let entries = Vec::from_array(
+        &f.env,
+        [ReserveEntry {
+            sac: f.sac.clone(),
+            amount: 1_000 * UNIT,
+            as_of: T0,
+            doc_hash: hash(&f.env, 2),
+            doc_uri: uri(&f.env),
+        }],
+    );
+    let res = f.ledger.try_post_reserves(&stranger, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::NotReporter.into())));
+}
+
+#[test]
+fn post_reserves_rejects_future_timestamp_and_bad_uri() {
+    let f = listed();
+    let future = Vec::from_array(
+        &f.env,
+        [ReserveEntry {
+            sac: f.sac.clone(),
+            amount: 1_000 * UNIT,
+            as_of: T0 + 1,
+            doc_hash: hash(&f.env, 2),
+            doc_uri: uri(&f.env),
+        }],
+    );
+    assert_eq!(
+        f.ledger.try_post_reserves(&f.issuer, &future),
+        Err(Ok(LedgerError::FutureTimestamp.into()))
+    );
+    let bad_uri = Vec::from_array(
+        &f.env,
+        [ReserveEntry {
+            sac: f.sac.clone(),
+            amount: 1_000 * UNIT,
+            as_of: T0,
+            doc_hash: hash(&f.env, 2),
+            doc_uri: String::from_str(&f.env, ""),
+        }],
+    );
+    assert_eq!(
+        f.ledger.try_post_reserves(&f.issuer, &bad_uri),
+        Err(Ok(LedgerError::InvalidUri.into()))
+    );
+}
