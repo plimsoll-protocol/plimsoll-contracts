@@ -439,3 +439,55 @@ fn deposit_propagates_a_paused_ledger() {
         Err(Ok(LedgerError::Paused.into()))
     );
 }
+
+// ---- reserve currency denomination (#264) ---------------------------------
+
+#[test]
+fn reserve_denomination_defaults_to_token() {
+    let f = setup();
+    assert_eq!(f.vault.reserve_denomination(), ReserveDenomination::Token);
+}
+
+#[test]
+fn approver_sets_reserve_denomination() {
+    let f = setup();
+    f.vault
+        .set_reserve_denomination(&ReserveDenomination::Xlm);
+    let auths = f.env.auths();
+    assert!(auths.iter().any(|(a, _)| *a == f.approver));
+    assert_eq!(f.vault.reserve_denomination(), ReserveDenomination::Xlm);
+}
+
+#[test]
+fn reserve_denomination_set_emits_event() {
+    let f = setup();
+    f.vault
+        .set_reserve_denomination(&ReserveDenomination::Xlm);
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let last = events.events().last().unwrap();
+    let ContractEventBody::V0(body) = &last.body;
+    assert_eq!(
+        body.topics[0],
+        Symbol::new(&f.env, "reserve_denomination_set").into_val(&f.env)
+    );
+}
+
+#[test]
+fn non_approver_cannot_set_reserve_denomination() {
+    let f = setup();
+    let invoke = MockAuthInvoke {
+        contract: &f.vault.address,
+        fn_name: "set_reserve_denomination",
+        args: (ReserveDenomination::Xlm,).into_val(&f.env),
+        sub_invokes: &[],
+    };
+    let auth = MockAuth {
+        address: &f.user,
+        invoke: &invoke,
+    };
+    f.env.mock_auths(&[auth]);
+    assert!(f
+        .vault
+        .try_set_reserve_denomination(&ReserveDenomination::Xlm)
+        .is_err());
+}

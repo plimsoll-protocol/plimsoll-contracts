@@ -53,6 +53,15 @@ pub enum Role {
     SupplyPoster = 3,
 }
 
+/// What currency a vault's reserves are denominated in.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum ReserveDenomination {
+    Xlm = 1,
+    Token = 2,
+}
+
 /// How much weight a reserve report carries. Ordered: higher is stronger.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]

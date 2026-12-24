@@ -6,12 +6,12 @@
 #![allow(clippy::too_many_arguments)]
 
 use plimsoll_types::{
-    CoverageLedgerClient, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO,
-    PERSISTENT_THRESHOLD,
+    CoverageLedgerClient, ReserveDenomination, Tier, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Env,
+    Address, Env, String,
 };
 
 #[contracttype]
@@ -31,6 +31,7 @@ pub struct VaultConfig {
 enum DataKey {
     Config,
     Balance(Address),
+    ReserveDenomination,
 }
 
 #[contracterror]
@@ -66,6 +67,12 @@ pub struct Withdrawn {
 pub struct CoverageDropped {
     #[topic]
     pub asset: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveDenominationSet {
+    pub denomination: ReserveDenomination,
 }
 
 #[contract]
@@ -211,6 +218,38 @@ impl CoveredVault {
     /// Whether a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
         is_open(&env, &config(&env))
+    }
+
+    /// Whether the vault records its reserves in native XLM or in its token.
+    pub fn reserve_denomination(env: Env) -> ReserveDenomination {
+        if let Some(denomination) = env
+            .storage()
+            .instance()
+            .get::<_, ReserveDenomination>(&DataKey::ReserveDenomination)
+        {
+            return denomination;
+        }
+        let cfg = config(&env);
+        let name = token::TokenClient::new(&env, &cfg.asset).name();
+        if name == String::from_str(&env, "native") {
+            ReserveDenomination::Xlm
+        } else {
+            ReserveDenomination::Token
+        }
+    }
+
+    /// Record the reserve currency denomination. The approver authorises the
+    /// same way it authorises large withdrawals.
+    pub fn set_reserve_denomination(env: Env, denomination: ReserveDenomination) {
+        let cfg = config(&env);
+        cfg.approver.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReserveDenomination, &denomination);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        ReserveDenominationSet { denomination }.publish(&env);
     }
 }
 
