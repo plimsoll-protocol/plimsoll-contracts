@@ -561,6 +561,7 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `get_all_reports(sac)` | — | `Vec<ReserveReport>` (live, non-expired counting reports, strongest tier first, capped at `MAX_ALL_REPORTS = 20`) | — | — |
 | `last_updated(asset: Address)` | — | `Option<u64>` (the ledger timestamp of the asset's most recent reserve post; `None` when unlisted or never reported) | — | — |
 | `get_all_latest_reports(cursor: Option<u32>, limit: u32)` | — | `Vec<ReserveReport>` (one figure per (asset, reporter) pair, up to `MAX_PAIRS_PER_CALL = 50`) | — | — |
+| `get_reports_by_tier(tier: Tier, cursor: Option<u32>, limit: u32)` | — | `Vec<ReserveReport>` (reports at `tier` only, in listing order, up to `MAX_PAIRS_PER_CALL = 50`) | — | — |
 | `historical_coverage_bps(asset: Address, max_age: u32, as_of_ledger: u32)` | — | `Option<u128>` (coverage as the figures posted by `as_of_ledger` gave it; `None` outside the `max_age`-ledger window) | — | — |
 | `reporter_last_post(reporter: Address, asset: Address)` | — | `Option<u64>` (the ledger timestamp of that reporter's most recent post for the asset) | — | — |
 | `asset_reporter_pairs(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, Address)>` (up to `MAX_PAIRS_PER_CALL = 50` (asset, reporter) pairs) | — | — |
@@ -758,6 +759,13 @@ both addresses, and confirms `digest` matches the domain-separated SHA-256 hash.
   `get_reports` answers which figures count now. `None` means the asset is
   unlisted or has never been reported on, which is not the same answer as a very
   old post. Like `coverage`, a registered alias is followed.
+- `get_reports_by_tier` walks only the reporter index for the requested
+  `tier`, so a tier-filtered reader does not read the other tiers. Each stored
+  reporter appears once, in first-post order, and the same `cursor`/`limit`
+  rules and `MAX_PAIRS_PER_CALL` cap as `asset_reporter_pairs` apply. The
+  registry is not consulted. Reserve events already carry the tier as a topic,
+  so an off-chain reader filters by tier at the source and a contract reader
+  uses this view for the same filter on chain.
 - `asset_reporter_pairs` and `get_all_latest_reports` walk the pair index the
   same way: assets in listing order, tiers strongest first within an asset,
   first-post order within a tier, one entry per reporter per asset.
