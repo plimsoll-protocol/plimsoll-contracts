@@ -451,8 +451,7 @@ fn reserve_denomination_defaults_to_token() {
 #[test]
 fn approver_sets_reserve_denomination() {
     let f = setup();
-    f.vault
-        .set_reserve_denomination(&ReserveDenomination::Xlm);
+    f.vault.set_reserve_denomination(&ReserveDenomination::Xlm);
     let auths = f.env.auths();
     assert!(auths.iter().any(|(a, _)| *a == f.approver));
     assert_eq!(f.vault.reserve_denomination(), ReserveDenomination::Xlm);
@@ -461,8 +460,7 @@ fn approver_sets_reserve_denomination() {
 #[test]
 fn reserve_denomination_set_emits_event() {
     let f = setup();
-    f.vault
-        .set_reserve_denomination(&ReserveDenomination::Xlm);
+    f.vault.set_reserve_denomination(&ReserveDenomination::Xlm);
     let events = f.env.events().all().filter_by_contract(&f.vault.address);
     let last = events.events().last().unwrap();
     let ContractEventBody::V0(body) = &last.body;

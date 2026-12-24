@@ -609,7 +609,10 @@ fn proposed_admin_action_waits_for_the_24h_delay() {
     assert_eq!(id, 1);
     assert_eq!(client.role_of(&reporter), None);
     let pending = client.get_admin_action(&id).unwrap();
-    assert_eq!(pending.executable_at_ledger, 1_000 + ADMIN_ACTION_DELAY_LEDGERS);
+    assert_eq!(
+        pending.executable_at_ledger,
+        1_000 + ADMIN_ACTION_DELAY_LEDGERS
+    );
 
     assert_eq!(
         client.try_execute_admin_action(&id),
@@ -682,8 +685,7 @@ fn queued_stake_and_transfer_actions_apply_after_delay() {
     let top_up = client.propose_admin_action(&AdminAction::TopUpStake(reporter.clone(), 10));
     let reduce = client.propose_admin_action(&AdminAction::ReduceStake(reporter.clone(), 4));
     let next_admin = Address::generate(&env);
-    let transfer =
-        client.propose_admin_action(&AdminAction::TransferAdmin(next_admin.clone()));
+    let transfer = client.propose_admin_action(&AdminAction::TransferAdmin(next_admin.clone()));
     env.ledger()
         .set_sequence_number(2_000 + ADMIN_ACTION_DELAY_LEDGERS);
     client.execute_admin_action(&requirement);

@@ -514,12 +514,13 @@ impl ReporterRegistry {
             .instance()
             .set(&DataKey::AdminActionSeq, &action_id);
         let key = DataKey::PendingAdminAction(action_id);
-        env.storage()
-            .persistent()
-            .set(&key, &PendingAdminAction {
+        env.storage().persistent().set(
+            &key,
+            &PendingAdminAction {
                 action,
                 executable_at_ledger,
-            });
+            },
+        );
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
