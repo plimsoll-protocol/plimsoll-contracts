@@ -2784,13 +2784,8 @@ fn admin_sets_report_cadence() {
 fn report_stops_counting_after_cadence_window() {
     let f = listed();
     f.env.ledger().set_sequence_number(1_000);
-    f.ledger.post_supply(
-        &f.poster,
-        &f.sac,
-        &(1_000 * UNIT),
-        &1_000,
-        &hash(&f.env, 1),
-    );
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &1_000, &hash(&f.env, 1));
     f.ledger.post_reserve(
         &f.issuer,
         &f.sac,
@@ -2800,10 +2795,7 @@ fn report_stops_counting_after_cadence_window() {
         &uri(&f.env),
     );
     f.ledger.set_report_cadence(&100);
-    assert_eq!(
-        f.ledger.report_due_ledger(&f.sac, &f.issuer),
-        Some(1_100)
-    );
+    assert_eq!(f.ledger.report_due_ledger(&f.sac, &f.issuer), Some(1_100));
     f.env.ledger().set_sequence_number(1_100);
     assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_some());
     assert!(f.ledger.coverage(&f.sac, &Tier::IssuerSigned).is_some());
@@ -2817,13 +2809,8 @@ fn report_stops_counting_after_cadence_window() {
 fn reporter_can_republish_to_restore_cadence() {
     let f = listed();
     f.env.ledger().set_sequence_number(1_000);
-    f.ledger.post_supply(
-        &f.poster,
-        &f.sac,
-        &(1_000 * UNIT),
-        &1_000,
-        &hash(&f.env, 1),
-    );
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &1_000, &hash(&f.env, 1));
     f.ledger.post_reserve(
         &f.issuer,
         &f.sac,
@@ -2845,10 +2832,7 @@ fn reporter_can_republish_to_restore_cadence() {
         &hash(&f.env, 3),
         &uri(&f.env),
     );
-    assert_eq!(
-        f.ledger.report_due_ledger(&f.sac, &f.issuer),
-        Some(1_201)
-    );
+    assert_eq!(f.ledger.report_due_ledger(&f.sac, &f.issuer), Some(1_201));
     assert!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned).is_some());
 }
 
@@ -2856,13 +2840,8 @@ fn reporter_can_republish_to_restore_cadence() {
 fn cadence_is_ignored_when_disabled() {
     let f = listed();
     f.env.ledger().set_sequence_number(1_000);
-    f.ledger.post_supply(
-        &f.poster,
-        &f.sac,
-        &(1_000 * UNIT),
-        &1_000,
-        &hash(&f.env, 1),
-    );
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &1_000, &hash(&f.env, 1));
     f.ledger.post_reserve(
         &f.issuer,
         &f.sac,
