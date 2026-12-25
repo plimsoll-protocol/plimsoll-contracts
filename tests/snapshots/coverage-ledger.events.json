@@ -99,18 +99,54 @@
       }
     },
     {
-      "name": "asset_delisted",
-      "topics": [
-        "asset_delisted",
-        "<contract>"
-      ],
-      "data": {}
-    },
-    {
       "name": "admin_transferred",
       "topics": [
         "admin_transferred",
         "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "reserve_retracted",
+      "topics": [
+        "reserve_retracted",
+        "<contract>",
+        2
+      ],
+      "data": {
+        "as_of": 1700000000,
+        "reporter": "<account>"
+      }
+    },
+    {
+      "name": "reserve_retracted",
+      "topics": [
+        "reserve_retracted",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "as_of": 1700000000,
+        "reporter": "<account>"
+      }
+    },
+    {
+      "name": "reserve_retracted",
+      "topics": [
+        "reserve_retracted",
+        "<contract>",
+        1
+      ],
+      "data": {
+        "as_of": 1700000000,
+        "reporter": "<account>"
+      }
+    },
+    {
+      "name": "asset_delisted",
+      "topics": [
+        "asset_delisted",
+        "<contract>"
       ],
       "data": {}
     },

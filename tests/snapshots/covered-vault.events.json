@@ -8,19 +8,7 @@
         "<account>"
       ],
       "data": {
-        "amount": 400000000,
-        "balance_after": 400000000
-      }
-    },
-    {
-      "name": "withdrawal_queued",
-      "topics": [
-        "withdrawal_queued",
-        "<account>"
-      ],
-      "data": {
-        "amount": 100000000,
-        "available_at": 1700000000
+        "amount": 400000000
       }
     },
     {
@@ -30,26 +18,51 @@
         "<account>"
       ],
       "data": {
-        "amount": 100000000,
-        "balance_after": 300000000
+        "amount": 100000000
       }
     },
     {
-      "name": "vault_admin_proposed",
+      "name": "bond_locked",
       "topics": [
-        "vault_admin_proposed",
+        "bond_locked",
         "<account>"
       ],
-      "data": {}
+      "data": {
+        "amount": 100000000,
+        "bond_after": 100000000
+      }
     },
     {
-      "name": "vault_admin_transferred",
+      "name": "bond_withdrawn",
       "topics": [
-        "vault_admin_transferred",
-        "<account>",
+        "bond_withdrawn",
         "<account>"
       ],
-      "data": {}
+      "data": {
+        "amount": 100000000
+      }
+    },
+    {
+      "name": "bond_locked",
+      "topics": [
+        "bond_locked",
+        "<account>"
+      ],
+      "data": {
+        "amount": 100000000,
+        "bond_after": 100000000
+      }
+    },
+    {
+      "name": "bond_forfeited",
+      "topics": [
+        "bond_forfeited",
+        "<account>"
+      ],
+      "data": {
+        "amount": 100000000,
+        "recipient": "<account>"
+      }
     }
   ]
 }
