@@ -71,6 +71,31 @@
       }
     },
     {
+      "name": "report_proof_attached",
+      "topics": [
+        "report_proof_attached",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "proof_hash": "<bytes32>",
+        "reporter": "<account>"
+      }
+    },
+    {
+      "name": "report_challenged",
+      "topics": [
+        "report_challenged",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "challenged_at": 1700604801,
+        "challenger": "<account>",
+        "reporter": "<account>"
+      }
+    },
+    {
       "name": "native_supply_enabled",
       "topics": [
         "native_supply_enabled",
@@ -97,14 +122,6 @@
       "data": {
         "by": "<account>"
       }
-    },
-    {
-      "name": "asset_delisted",
-      "topics": [
-        "asset_delisted",
-        "<contract>"
-      ],
-      "data": {}
     },
     {
       "name": "admin_transferred",

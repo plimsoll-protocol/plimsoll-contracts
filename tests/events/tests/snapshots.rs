@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -325,6 +325,19 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger
+        .set_report_proof(&f.auditor, &f.sac, &BytesN::from_array(&f.env, &[5; 32]));
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    f.ledger.challenge_report(
+        &Address::generate(&f.env),
+        &f.sac,
+        &Tier::AuditorSigned,
+        &f.auditor,
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
     // The registry address stands in as the token: enabling does not call it,
     // and the event only records the opt-in.
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
@@ -334,10 +347,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     events.extend(take(&f.env, &f.ledger_id));
 
     f.ledger.unpause();
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger
-        .batch_delist(&soroban_sdk::vec![&f.env, f.sac.clone()]);
     events.extend(take(&f.env, &f.ledger_id));
 
     let next_admin = Address::generate(&f.env);
@@ -367,9 +376,10 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
-        "asset_delisted",
         "supply_posted",
         "reserve_posted",
+        "report_proof_attached",
+        "report_challenged",
         "native_supply_enabled",
         "paused",
         "unpaused",
@@ -412,18 +422,16 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
     );
 
-    let vault_admin = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
-            vault_admin,
-            Address::generate(&f.env),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            vault_admin,
+            Address::generate(&f.env),
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
@@ -435,33 +443,21 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.deposit(&user, &(40 * UNIT));
     events.extend(take(&f.env, &vault_id));
 
-    vault.request_withdraw(&user, &(10 * UNIT));
-    events.extend(take(&f.env, &vault_id));
-    vault.execute_withdraw(&user);
+    vault.withdraw(&user, &(10 * UNIT));
     events.extend(take(&f.env, &vault_id));
 
-    let next_vault_admin = Address::generate(&f.env);
-    vault.propose_admin(&next_vault_admin);
+    vault.set_alert_threshold(&10_001);
     events.extend(take(&f.env, &vault_id));
-
-    vault.accept_admin();
-    events.extend(take(&f.env, &vault_id));
-
-    let next_vault_admin = Address::generate(&f.env);
-    vault.propose_admin(&next_vault_admin);
-    events.extend(take(&f.env, &vault_id));
-
-    vault.accept_admin();
+    vault.deposit(&user, &(10 * UNIT));
     events.extend(take(&f.env, &vault_id));
 
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "deposited",
         "withdrawn",
-        "vault_admin_proposed",
-        "vault_admin_transferred",
+        "alert_threshold_updated",
+        "coverage_alert",
     ] {
-    for expected in ["deposited", "withdrawal_queued", "withdrawn"] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"
