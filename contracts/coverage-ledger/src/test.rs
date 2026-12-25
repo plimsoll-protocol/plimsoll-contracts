@@ -2664,3 +2664,303 @@ fn a_failing_native_query_without_a_snapshot_is_uncovered() {
         CoverageStatus::Uncovered
     );
 }
+
+// ---- registry reporter cap ------------------------------------------------
+
+fn post_auditor_reserve(f: &Fixture, reporter: &Address, as_of: u64, byte: u8) -> Tier {
+    f.ledger.post_reserve(
+        reporter,
+        &f.sac,
+        &(1_000 * UNIT),
+        &as_of,
+        &hash(&f.env, byte),
+        &uri(&f.env),
+    )
+}
+
+fn post_test_supply(f: &Fixture) {
+    let seq = f.env.ledger().sequence();
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &seq, &hash(&f.env, 1));
+}
+
+#[test]
+fn registry_cap_blocks_a_new_reporter_for_the_asset() {
+    let f = listed();
+    post_test_supply(&f);
+    f.registry.set_max_reporters(&1);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+
+    let other = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &other,
+        &Role::Auditor,
+        &String::from_str(&f.env, "Other Audit"),
+    );
+    let res = f.ledger.try_post_reserve(
+        &other,
+        &f.sac,
+        &(1_000 * UNIT),
+        &T0,
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::TooManyReportersPerAsset.into())));
+}
+
+#[test]
+fn registry_cap_counts_a_reporter_once_across_tiers() {
+    let f = listed();
+    post_test_supply(&f);
+    f.registry.set_max_reporters(&1);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.registry.set_reporter(
+        &f.auditor,
+        &Role::Transcriber,
+        &String::from_str(&f.env, "Acme Audit"),
+    );
+    assert_eq!(
+        post_auditor_reserve(&f, &f.auditor, T0, 3),
+        Tier::Transcribed
+    );
+}
+
+#[test]
+fn registry_cap_reclaims_a_revoked_reporter_slot() {
+    let f = listed();
+    post_test_supply(&f);
+    f.registry.set_max_reporters(&1);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.registry.revoke(&f.auditor);
+
+    let other = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &other,
+        &Role::Auditor,
+        &String::from_str(&f.env, "Other Audit"),
+    );
+    assert_eq!(post_auditor_reserve(&f, &other, T0, 3), Tier::AuditorSigned);
+}
+
+// ---- public challenge window ----------------------------------------------
+
+#[test]
+fn third_party_can_challenge_a_stale_report_and_it_stops_counting() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+
+    let challenger = Address::generate(&f.env);
+    f.ledger
+        .challenge_report(&challenger, &f.sac, &Tier::AuditorSigned, &f.auditor);
+
+    assert!(f
+        .ledger
+        .is_challenged(&f.sac, &Tier::AuditorSigned, &f.auditor));
+    assert_eq!(
+        f.ledger
+            .get_challenge(&f.sac, &Tier::AuditorSigned, &f.auditor),
+        Some(ChallengeRecord {
+            challenger: challenger.clone(),
+            challenged_at: T0 + CHALLENGE_WINDOW_SECS + 1,
+        })
+    );
+    assert_eq!(f.ledger.coverage(&f.sac, &Tier::Transcribed), None);
+    assert_eq!(f.ledger.get_report(&f.sac, &Tier::AuditorSigned), None);
+    assert!(f.ledger.get_reports(&f.sac).is_empty());
+}
+
+#[test]
+fn challenge_requires_a_stale_report() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    let challenger = Address::generate(&f.env);
+
+    // Exactly at the boundary the report is still fresh.
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS);
+    assert_eq!(
+        f.ledger
+            .try_challenge_report(&challenger, &f.sac, &Tier::AuditorSigned, &f.auditor),
+        Err(Ok(LedgerError::ReportNotStale.into()))
+    );
+    assert!(!f
+        .ledger
+        .is_challenged(&f.sac, &Tier::AuditorSigned, &f.auditor));
+}
+
+#[test]
+fn challenge_rejects_missing_report() {
+    let f = listed();
+    let challenger = Address::generate(&f.env);
+    assert_eq!(
+        f.ledger
+            .try_challenge_report(&challenger, &f.sac, &Tier::AuditorSigned, &f.auditor),
+        Err(Ok(LedgerError::ReportNotFound.into()))
+    );
+}
+
+#[test]
+fn second_challenge_of_same_report_is_rejected() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    let first = Address::generate(&f.env);
+    let second = Address::generate(&f.env);
+    f.ledger
+        .challenge_report(&first, &f.sac, &Tier::AuditorSigned, &f.auditor);
+    assert_eq!(
+        f.ledger
+            .try_challenge_report(&second, &f.sac, &Tier::AuditorSigned, &f.auditor),
+        Err(Ok(LedgerError::AlreadyChallenged.into()))
+    );
+}
+
+#[test]
+fn reporter_repost_clears_a_challenge() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    let challenger = Address::generate(&f.env);
+    f.ledger
+        .challenge_report(&challenger, &f.sac, &Tier::AuditorSigned, &f.auditor);
+
+    post_auditor_reserve(&f, &f.auditor, T0 + CHALLENGE_WINDOW_SECS + 1, 3);
+    assert!(!f
+        .ledger
+        .is_challenged(&f.sac, &Tier::AuditorSigned, &f.auditor));
+    assert!(f.ledger.coverage(&f.sac, &Tier::Transcribed).is_some());
+}
+
+#[test]
+fn challenge_emits_event() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    let challenger = Address::generate(&f.env);
+    f.ledger
+        .challenge_report(&challenger, &f.sac, &Tier::AuditorSigned, &f.auditor);
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "report_challenged")
+    );
+    assert_eq!(
+        Address::try_from_val(
+            &f.env,
+            &data.get(Symbol::new(&f.env, "challenger")).unwrap()
+        )
+        .unwrap(),
+        challenger
+    );
+}
+
+// ---- report proof hash ----------------------------------------------------
+
+#[test]
+fn post_reserve_with_proof_stores_and_emits_the_merkle_root() {
+    let f = listed();
+    post_test_supply(&f);
+    let proof = hash(&f.env, 9);
+    let tier = f.ledger.post_reserve_with_proof(
+        &f.auditor,
+        &f.sac,
+        &(1_000 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+        &proof,
+    );
+    assert_eq!(tier, Tier::AuditorSigned);
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        f.ledger
+            .get_report_proof(&f.sac, &Tier::AuditorSigned, &f.auditor),
+        Some(proof.clone())
+    );
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "report_proof_attached")
+    );
+    assert_eq!(
+        BytesN::<32>::try_from_val(
+            &f.env,
+            &data.get(Symbol::new(&f.env, "proof_hash")).unwrap()
+        )
+        .unwrap(),
+        proof
+    );
+}
+
+#[test]
+fn set_report_proof_attaches_to_an_existing_report() {
+    let f = listed();
+    post_test_supply(&f);
+    post_auditor_reserve(&f, &f.auditor, T0, 2);
+    let proof = hash(&f.env, 7);
+    f.ledger.set_report_proof(&f.auditor, &f.sac, &proof);
+    assert_eq!(
+        f.ledger
+            .get_report_proof(&f.sac, &Tier::AuditorSigned, &f.auditor),
+        Some(proof)
+    );
+}
+
+#[test]
+fn set_report_proof_rejects_missing_report() {
+    let f = listed();
+    let proof = hash(&f.env, 7);
+    assert_eq!(
+        f.ledger.try_set_report_proof(&f.auditor, &f.sac, &proof),
+        Err(Ok(LedgerError::NoReportForProof.into()))
+    );
+}
+
+#[test]
+fn plain_reserve_post_clears_the_previous_proof() {
+    let f = listed();
+    post_test_supply(&f);
+    let proof = hash(&f.env, 9);
+    f.ledger.post_reserve_with_proof(
+        &f.auditor,
+        &f.sac,
+        &(1_000 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+        &proof,
+    );
+    f.env.ledger().set_timestamp(T0 + 1);
+    post_auditor_reserve(&f, &f.auditor, T0 + 1, 3);
+    assert_eq!(
+        f.ledger
+            .get_report_proof(&f.sac, &Tier::AuditorSigned, &f.auditor),
+        None
+    );
+}
+
+#[test]
+fn retract_reserve_clears_the_proof() {
+    let f = listed();
+    post_test_supply(&f);
+    let proof = hash(&f.env, 9);
+    f.ledger.post_reserve_with_proof(
+        &f.auditor,
+        &f.sac,
+        &(1_000 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+        &proof,
+    );
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+    assert_eq!(
+        f.ledger
+            .get_report_proof(&f.sac, &Tier::AuditorSigned, &f.auditor),
+        None
+    );
+}

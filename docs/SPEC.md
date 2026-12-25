@@ -55,6 +55,9 @@ it exists to show the integration in about 100 lines.
 | `CoveredInfo` | struct | `bps: u32` |
 | `StaleInfo` | struct | `last_bps: u32`, `age_ledgers: u32` |
 | `CoverageStatus` | enum | `Covered(CoveredInfo)`, `Stale(StaleInfo)`, `Uncovered`, `Paused` |
+| `ChallengeRecord` | struct | `challenger: Address`, `challenged_at: u64` |
+| `DEFAULT_MAX_REPORTERS_PER_ASSET` | `u32` constant | `20` |
+| `CHALLENGE_WINDOW_SECS` | `u64` constant | `7 * 86_400` (seven days) |
 
 Amounts are in the asset's smallest unit (Stellar classic assets: 7 decimals,
 so `1_0000000` is one unit). No floats anywhere. Coverage is basis points:
@@ -198,6 +201,7 @@ Decides who may speak. Holds no money.
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
+| `MaxReporters` | instance | `u32` (default `DEFAULT_MAX_REPORTERS_PER_ASSET = 20`) |
 
 **Functions**
 
@@ -219,6 +223,8 @@ Decides who may speak. Holds no money.
 | `get_reporter_metadata(reporter: Address)` | — | `Option<ReporterMetadata>` | — | — |
 | `role_of(reporter: Address)` | — | `Option<Role>` | — | — |
 | `get_reporter(reporter: Address)` | — | `Option<ReporterInfo>` | — | — |
+| `max_reporters()` | — | `u32` | — | — |
+| `set_max_reporters(max: u32)` | admin | `()` | `InvalidMaxReporters` (zero) | `max_reporters_set max` |
 | `transfer_admin(new_admin: Address)` | admin and new_admin | `()` | — | `admin_transferred {new_admin}` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
 | `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
@@ -241,7 +247,14 @@ Rules:
 Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
 `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
 `InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`ReporterAlreadyRegistered = 8`.
+`ReporterAlreadyRegistered = 8`, `InvalidMaxReporters = 9`.
+
+- **Per-asset reporter cap.** `max_reporters()` returns the registry-level cap
+  on how many distinct reporters one asset may hold, default
+  `DEFAULT_MAX_REPORTERS_PER_ASSET = 20`. `set_max_reporters(max)` is
+  admin-gated and refuses `0` with `InvalidMaxReporters`. The registry stores
+  and exposes the cap; `coverage-ledger.post_reserve` enforces it with
+  `TooManyReportersPerAsset`.
 
 Reporter metadata is optional and lives under its own `Metadata(Address)` key,
 not in `ReporterInfo`. A reporter registered before metadata existed therefore
@@ -277,6 +290,8 @@ Records what was said, and answers coverage questions.
 | `Assets` | persistent | `Vec<Address>`: every listed asset, in listing order. The `asset_reporter_pairs` index |
 | `Report(Address, Tier)` | persistent | `ReserveReport`: the v0.1 layout (one per tier). Read until migrated, never written; see [Upgrading a v0.1 deployment](#upgrading-a-v01-deployment) |
 | `Alias(Address)` | persistent | `Address`: maps a deprecated asset SAC to its successor SAC |
+| `Challenge(Address, Tier, Address)` | persistent | `ChallengeRecord`: an open public challenge against one report |
+| `Proof(Address, Tier, Address)` | persistent | `BytesN<32>`: Merkle root of reserve evidence attached to a report |
 
 Every reporter keeps their own figure. Two auditors' reports coexist, and a
 transcriber who posts a later `as_of` adds a fresher figure without erasing
@@ -317,7 +332,13 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `__constructor(admin: Address, registry: Address)` | — | — | — | — |
 | `list_asset(sac: Address)` | none (permissionless) | `AssetRecord` | `NotAStellarAsset`, `AlreadyListed` | `asset_listed {sac} code, issuer` |
 | `post_supply(poster: Address, sac: Address, amount: i128, ledger: u32, breakdown_hash: BytesN<32>)` | poster | `()` | `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` | `supply_posted {sac} amount, ledger, breakdown_hash, poster` |
-| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `TooManyReporters` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
+| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `ImplausibleAmount`, `TooManyReporters`, `TooManyReportersPerAsset` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
+| `post_reserve_with_proof(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String, proof_hash: BytesN<32>)` | reporter | `Tier` | same as `post_reserve` | `reserve_posted` and `report_proof_attached {sac, tier} reporter, proof_hash` |
+| `set_report_proof(reporter: Address, sac: Address, proof_hash: BytesN<32>)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportForProof` | `report_proof_attached {sac, tier} reporter, proof_hash` |
+| `get_report_proof(sac: Address, tier: Tier, reporter: Address)` | — | `Option<BytesN<32>>` | — | — |
+| `challenge_report(challenger: Address, sac: Address, tier: Tier, reporter: Address)` | challenger | `()` | `AssetNotListed`, `ReportNotFound`, `ReportNotStale`, `AlreadyChallenged` | `report_challenged {sac, tier} reporter, challenger, challenged_at` |
+| `get_challenge(sac: Address, tier: Tier, reporter: Address)` | — | `Option<ChallengeRecord>` | — | — |
+| `is_challenged(sac: Address, tier: Tier, reporter: Address)` | — | `bool` | — | — |
 | `retract_reserve(reporter: Address, sac: Address)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportToRetract` | `reserve_retracted {sac, tier} reporter, as_of` |
 | `get_asset(sac)` | — | `Option<AssetRecord>` | — | — |
 | `get_supply(sac)` | — | `Option<SupplySnapshot>` | — | — |
@@ -414,6 +435,27 @@ Rules:
 - `get_alias(asset)` returns the successor address if one has been registered,
   or `None`.
 
+- **Public challenge window.** Any address can call `challenge_report` for an
+  existing stored report whose `as_of` is older than `CHALLENGE_WINDOW_SECS`
+  (seven days). The challenger authorises the call. The report stops
+  counting in `coverage`, `get_report` and `get_reports` until its reporter
+  posts a newer report at that tier or retracts it. A second challenge against
+  the same report fails with `AlreadyChallenged`, a fresh report with
+  `ReportNotStale`, and a missing report with `ReportNotFound`.
+- **Report proof hash.** A reporter may attach a 32-byte Merkle root of the
+  reserve evidence to a report with `post_reserve_with_proof`, or to their
+  latest report at their current tier with `set_report_proof`. The root is
+  stored under `Proof(sac, tier, reporter)` and published in
+  `report_proof_attached`. A plain `post_reserve` clears any previous proof;
+  retracting a report clears its proof. `get_report_proof` reads it back.
+- **Per-asset reporter cap.** `post_reserve` enforces the registry's
+  `max_reporters()` cap. A reporter new to the asset (no stored report at any
+  tier) is refused with `TooManyReportersPerAsset` when the asset already
+  holds that many reporters. Before failing, entries of reporters who no
+  longer count are dropped at every tier. The tier cap `TooManyReporters` is
+  checked first. A reporter whose role changes keeps their slot, and one
+  account counts once across all tiers.
+
 Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `AssetNotListed = 3`, `NotSupplyPoster = 4`, `NotReporter = 5`,
 `InvalidAmount = 6`, `FutureLedger = 7`, `StaleLedger = 8`,
@@ -421,7 +463,9 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `ImplausibleAmount = 12`, `TooManyReporters = 13`,
 `UpgradeNotProposed = 14`, `UpgradeDelayNotElapsed = 15`,
 `SelfAlias = 16`, `Paused = 17`, `LedgerTooOld = 18`, `NoReportToRetract = 19`,
-`InsufficientStake = 20`.
+`InsufficientStake = 20`, `TooManyReportersPerAsset = 21`,
+`ReportNotFound = 22`, `ReportNotStale = 23`, `AlreadyChallenged = 24`,
+`NoReportForProof = 25`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Emergency pause
@@ -541,6 +585,14 @@ A deposit vault for one asset that refuses deposits while the asset is not
 covered. Withdrawals are not coverage-gated, but withdrawals above the
 configured threshold also require an approver.
 
+**Storage**
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `Config` | instance | `VaultConfig` |
+| `Balance(Address)` | persistent | `i128` |
+| `AlertThreshold` | instance | `u32` basis points (absent means `0`, disabled) |
+
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
@@ -553,6 +605,16 @@ configured threshold also require an approver.
 | `balance(of: Address)` | — | `i128` | — | — |
 | `config()` | — | `VaultConfig` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
+| `set_alert_threshold(threshold_bps: u32)` | approver | `()` | — | `alert_threshold_updated` |
+| `alert_threshold()` | — | `u32` | — | — |
+| `is_coverage_below_threshold()` | — | `bool` | — | — |
+
+`set_alert_threshold` configures a per-vault coverage alert threshold in basis
+points, authorised by the vault's `approver`. `0` disables alerts. When the
+threshold is non-zero and current coverage from `coverage-ledger.coverage` is
+missing or below it, `deposit` publishes `coverage_alert {asset} bps,
+threshold_bps` after `deposited`. `is_coverage_below_threshold()` answers the
+same question as a view.
 
 `can_deposit()` makes the same `is_covered(asset, min_bps, max_age,
 min_tier)` call `deposit` makes, with the stored config, and returns its

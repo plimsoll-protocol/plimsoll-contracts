@@ -592,3 +592,46 @@ fn revoke_clears_stake_and_emits_stake_changed() {
     );
     assert_eq!(client.stake_of(&reporter), 0);
 }
+
+#[test]
+fn max_reporters_defaults_to_twenty() {
+    let (_env, _admin, client) = setup();
+    assert_eq!(client.max_reporters(), DEFAULT_MAX_REPORTERS_PER_ASSET);
+    assert_eq!(client.max_reporters(), 20);
+}
+
+#[test]
+fn set_max_reporters_changes_the_cap_and_emits_event() {
+    let (env, _admin, client) = setup();
+    client.set_max_reporters(&3);
+    let events = env.events().all().filter_by_contract(&client.address);
+    assert_eq!(events.events().len(), 1);
+    assert_eq!(client.max_reporters(), 3);
+}
+
+#[test]
+fn set_max_reporters_rejects_zero() {
+    let (_env, _admin, client) = setup();
+    assert_eq!(
+        client.try_set_max_reporters(&0),
+        Err(Ok(RegistryError::InvalidMaxReporters.into()))
+    );
+    assert_eq!(client.max_reporters(), DEFAULT_MAX_REPORTERS_PER_ASSET);
+}
+
+#[test]
+fn set_max_reporters_requires_admin_auth() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    env.mock_auths(&[MockAuth {
+        address: &attacker,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "set_max_reporters",
+            args: (5u32,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_set_max_reporters(&5).is_err());
+    assert_eq!(client.max_reporters(), DEFAULT_MAX_REPORTERS_PER_ASSET);
+}

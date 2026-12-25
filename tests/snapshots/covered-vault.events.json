@@ -20,6 +20,37 @@
       "data": {
         "amount": 100000000
       }
+    },
+    {
+      "name": "alert_threshold_updated",
+      "topics": [
+        "alert_threshold_updated"
+      ],
+      "data": {
+        "new_threshold_bps": 10001,
+        "old_threshold_bps": 0
+      }
+    },
+    {
+      "name": "deposited",
+      "topics": [
+        "deposited",
+        "<account>"
+      ],
+      "data": {
+        "amount": 100000000
+      }
+    },
+    {
+      "name": "coverage_alert",
+      "topics": [
+        "coverage_alert",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000,
+        "threshold_bps": 10001
+      }
     }
   ]
 }

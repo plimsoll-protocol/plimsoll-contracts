@@ -439,3 +439,95 @@ fn deposit_propagates_a_paused_ledger() {
         Err(Ok(LedgerError::Paused.into()))
     );
 }
+
+// ---- configurable coverage alert threshold --------------------------------
+
+#[test]
+fn alert_threshold_defaults_to_disabled() {
+    let f = setup();
+    assert_eq!(f.vault.alert_threshold(), 0);
+    assert!(!f.vault.is_coverage_below_threshold());
+}
+
+#[test]
+fn approver_sets_alert_threshold_and_event_is_emitted() {
+    let f = setup();
+    f.vault.set_alert_threshold(&10_500);
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let events = events.events();
+    let (topics, data) = decode_event(&f.env, events.last().unwrap());
+    assert_eq!(f.vault.alert_threshold(), 10_500);
+    let expected: Vec<Val> = (Symbol::new(&f.env, "alert_threshold_updated"),).into_val(&f.env);
+    assert_eq!(topics, expected);
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    assert_eq!(
+        u32::try_from_val(
+            &f.env,
+            &data.get(Symbol::new(&f.env, "new_threshold_bps")).unwrap()
+        )
+        .unwrap(),
+        10_500
+    );
+}
+
+#[test]
+fn set_alert_threshold_requires_approver_auth() {
+    let f = setup();
+    let attacker = Address::generate(&f.env);
+    let invoke = MockAuthInvoke {
+        contract: &f.vault.address,
+        fn_name: "set_alert_threshold",
+        args: (10_500u32,).into_val(&f.env),
+        sub_invokes: &[],
+    };
+    f.env.mock_auths(&[MockAuth {
+        address: &attacker,
+        invoke: &invoke,
+    }]);
+    assert!(f.vault.try_set_alert_threshold(&10_500).is_err());
+    assert_eq!(f.vault.alert_threshold(), 0);
+}
+
+#[test]
+fn deposit_emits_coverage_alert_below_the_configured_threshold() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.set_alert_threshold(&10_001);
+    assert!(f.vault.is_coverage_below_threshold());
+
+    f.vault.deposit(&f.user, &(10 * UNIT));
+
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let events = events.events();
+    assert_eq!(events.len(), 2);
+    let (topics, data) = decode_event(&f.env, events.last().unwrap());
+    let expected: Vec<Val> =
+        (Symbol::new(&f.env, "coverage_alert"), f.sac.clone()).into_val(&f.env);
+    assert_eq!(topics, expected);
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    assert_eq!(
+        u32::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "bps")).unwrap()).unwrap(),
+        10_000
+    );
+    assert_eq!(
+        u32::try_from_val(
+            &f.env,
+            &data.get(Symbol::new(&f.env, "threshold_bps")).unwrap()
+        )
+        .unwrap(),
+        10_001
+    );
+}
+
+#[test]
+fn deposit_does_not_alert_at_or_above_the_threshold() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.set_alert_threshold(&10_000);
+    assert!(!f.vault.is_coverage_below_threshold());
+
+    f.vault.deposit(&f.user, &(10 * UNIT));
+
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    assert_eq!(events.events().len(), 1);
+}

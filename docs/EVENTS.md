@@ -124,6 +124,33 @@ The reporter must be the one who posted that report. Events retain the
 retracted report's identity and effective date for off-chain history; the next
 qualifying report, if any, becomes eligible for coverage.
 
+### `report_proof_attached`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_proof_attached` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `reporter` | `Address` (account) |
+| data | `proof_hash` | `BytesN<32>` |
+
+Raised by `post_reserve_with_proof` or `set_report_proof` after the Merkle root
+of reserve evidence is stored for that reporter's report.
+
+### `report_challenged`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_challenged` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `reporter` | `Address` (account) |
+| data | `challenger` | `Address` (account) |
+| data | `challenged_at` | `u64` |
+
+Raised by a third party's `challenge_report` against a stale report. The report
+stops counting until its reporter posts a newer figure or retracts it.
+
 ### `admin_transferred`
 
 | | Name | Type |
@@ -203,6 +230,16 @@ No data map. Raised by `cancel_upgrade`, which clears the pending proposal.
 ## reporter-registry
 
 `CCZCBR7MGSW5LGIEUQR5TU5Z7JQWBDEESB3RGPTRPMCBUMOISRPY7GOB` on testnet.
+
+### `max_reporters_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `max_reporters_set` | `Symbol` |
+| data | `max` | `u32` |
+
+Raised by the admin's `set_max_reporters`, which changes the per-asset reporter
+cap enforced by the coverage ledger.
 
 ### `reporter_set`
 
@@ -336,6 +373,29 @@ A refused deposit publishes nothing at all: the `NotCovered` error rolls the
 transaction back, and a rolled-back transaction keeps no events, so this is
 the only vault event a keeper can learn a drop from. No testnet example: no
 deposit has been made while coverage was failing.
+
+### `alert_threshold_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `alert_threshold_updated` | `Symbol` |
+| data | `old_threshold_bps` | `u32` |
+| data | `new_threshold_bps` | `u32` |
+
+Raised by `set_alert_threshold` after the vault's approver changes the alert
+threshold. Zero disables alerts.
+
+### `coverage_alert`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `coverage_alert` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` |
+| data | `threshold_bps` | `u32` |
+
+Raised by a successful `deposit` when the alert threshold is non-zero and the
+current coverage ratio is below it. `bps` is `0` when the ledger has no figure.
 
 ### `withdrawn`
 

@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -325,6 +325,19 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger
+        .set_report_proof(&f.auditor, &f.sac, &BytesN::from_array(&f.env, &[5; 32]));
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    f.ledger.challenge_report(
+        &Address::generate(&f.env),
+        &f.sac,
+        &Tier::AuditorSigned,
+        &f.auditor,
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
     // The registry address stands in as the token: enabling does not call it,
     // and the event only records the opt-in.
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
@@ -365,6 +378,8 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_listed",
         "supply_posted",
         "reserve_posted",
+        "report_proof_attached",
+        "report_challenged",
         "native_supply_enabled",
         "paused",
         "unpaused",
@@ -431,8 +446,18 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.withdraw(&user, &(10 * UNIT));
     events.extend(take(&f.env, &vault_id));
 
+    vault.set_alert_threshold(&10_001);
+    events.extend(take(&f.env, &vault_id));
+    vault.deposit(&user, &(10 * UNIT));
+    events.extend(take(&f.env, &vault_id));
+
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
-    for expected in ["deposited", "withdrawn"] {
+    for expected in [
+        "deposited",
+        "withdrawn",
+        "alert_threshold_updated",
+        "coverage_alert",
+    ] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"

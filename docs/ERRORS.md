@@ -67,7 +67,7 @@ codes as literal numbers, so a renumbering fails CI.
 | 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
 | 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
 | 8 | [`ReporterAlreadyRegistered`](#8-reporteralreadyregistered) | [`StaleLedger`](#8-staleledger) | |
-| 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
+| 9 | [`InvalidMaxReporters`](#9-invalidmaxreporters) | [`FutureTimestamp`](#9-futuretimestamp) | |
 | 10 | | [`StaleReport`](#10-stalereport) | |
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
@@ -79,6 +79,11 @@ codes as literal numbers, so a renumbering fails CI.
 | 18 | | [`LedgerTooOld`](#18-ledgertooold) | |
 | 19 | | [`NoReportToRetract`](#19-noreporttoretract) | |
 | 20 | | [`InsufficientStake`](#20-insufficientstake) | |
+| 21 | | [`TooManyReportersPerAsset`](#21-toomanyreportersperasset) | |
+| 22 | | [`ReportNotFound`](#22-reportnotfound) | |
+| 23 | | [`ReportNotStale`](#23-reportnotstale) | |
+| 24 | | [`AlreadyChallenged`](#24-alreadychallenged) | |
+| 25 | | [`NoReportForProof`](#25-noreportforproof) | |
 
 ## RegistryError
 
@@ -129,6 +134,12 @@ registered reporter updating their own entry.
 - **Cause:** The reduction exceeds tracked stake, or the reporter's balance is below `min_stake_stroops` at registration.
 - **Remedy:** Check `stake_of(reporter)` before reducing stake, or fund the reporter with the required balance before registering.
 
+### 9 `InvalidMaxReporters`
+
+- **Raised by:** `set_max_reporters`.
+- **Cause:** `max` is `0`.
+- **Remedy:** Pass a cap of at least `1`.
+
 ### 8 `ReporterAlreadyRegistered`
 
 - **Raised by:** `register_reporter(reporter, name)`.
@@ -146,7 +157,7 @@ when several apply the caller sees the first:
 | --- | --- |
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
 
@@ -338,6 +349,39 @@ when several apply the caller sees the first:
   reporter address, even when another reporter has a report at that tier.
 - **Remedy:** Sign with the address that posted the report, and confirm the
   report still exists at the reporter's current tier.
+
+### 21 `TooManyReportersPerAsset`
+
+- **Raised by:** `post_reserve`, `post_reserve_with_proof`.
+- **Cause:** The reporter is new to the asset and the asset already holds the
+  registry's `max_reporters()` distinct reporters, even after entries of
+  reporters who no longer count were reclaimed.
+- **Remedy:** Retract an old report or revoke a reporter to free a slot, or have
+  the admin raise the cap with `set_max_reporters`.
+
+### 22 `ReportNotFound`
+
+- **Raised by:** `challenge_report`.
+- **Cause:** No stored report exists for `(sac, tier, reporter)`.
+- **Remedy:** Challenge an existing report; check the tier and reporter.
+
+### 23 `ReportNotStale`
+
+- **Raised by:** `challenge_report`.
+- **Cause:** The report's `as_of` is not older than `CHALLENGE_WINDOW_SECS`.
+- **Remedy:** Wait until the report is older than the seven-day window.
+
+### 24 `AlreadyChallenged`
+
+- **Raised by:** `challenge_report`.
+- **Cause:** The report already has an open challenge.
+- **Remedy:** Wait for the reporter to post a newer figure or retract it.
+
+### 25 `NoReportForProof`
+
+- **Raised by:** `set_report_proof`.
+- **Cause:** The reporter has no stored report at their current tier.
+- **Remedy:** Post a report first, or use `post_reserve_with_proof`.
 
 ## VaultError
 

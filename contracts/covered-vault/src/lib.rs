@@ -31,6 +31,7 @@ pub struct VaultConfig {
 enum DataKey {
     Config,
     Balance(Address),
+    AlertThreshold,
 }
 
 #[contracterror]
@@ -68,6 +69,24 @@ pub struct CoverageDropped {
     pub asset: Address,
 }
 
+/// Coverage is below the vault's configured alert threshold. A keeper can watch
+/// for this event to restate reserves before deposits start failing.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageAlert {
+    #[topic]
+    pub asset: Address,
+    pub bps: u32,
+    pub threshold_bps: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AlertThresholdUpdated {
+    pub old_threshold_bps: u32,
+    pub new_threshold_bps: u32,
+}
+
 #[contract]
 pub struct CoveredVault;
 
@@ -76,6 +95,21 @@ fn config(env: &Env) -> VaultConfig {
         .instance()
         .get(&DataKey::Config)
         .expect("config is set in the constructor")
+}
+
+/// The vault's alert threshold in basis points. Zero disables alerts.
+fn alert_threshold(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::AlertThreshold)
+        .unwrap_or(0)
+}
+
+/// The current coverage ratio, or `None` when the ledger has no figure.
+fn current_coverage_bps(env: &Env, cfg: &VaultConfig) -> Option<u32> {
+    CoverageLedgerClient::new(env, &cfg.ledger)
+        .coverage(&cfg.asset, &cfg.min_tier)
+        .map(|coverage| coverage.bps)
 }
 
 /// The coverage check `deposit` makes, with the stored config.
@@ -173,6 +207,18 @@ impl CoveredVault {
             }
             .publish(&env);
         }
+        let threshold = alert_threshold(&env);
+        if threshold > 0 {
+            let bps = current_coverage_bps(&env, &cfg).unwrap_or(0);
+            if bps < threshold {
+                CoverageAlert {
+                    asset: cfg.asset.clone(),
+                    bps,
+                    threshold_bps: threshold,
+                }
+                .publish(&env);
+            }
+        }
         new_balance
     }
 
@@ -206,6 +252,40 @@ impl CoveredVault {
 
     pub fn config(env: Env) -> VaultConfig {
         config(&env)
+    }
+
+    /// Configure the coverage alert threshold in basis points. The vault's
+    /// approver authorises the change. Zero disables alerts.
+    pub fn set_alert_threshold(env: Env, threshold_bps: u32) {
+        let cfg = config(&env);
+        cfg.approver.require_auth();
+        let old_threshold_bps = alert_threshold(&env);
+        env.storage()
+            .instance()
+            .set(&DataKey::AlertThreshold, &threshold_bps);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        AlertThresholdUpdated {
+            old_threshold_bps,
+            new_threshold_bps: threshold_bps,
+        }
+        .publish(&env);
+    }
+
+    /// The configured alert threshold in basis points, or `0` when disabled.
+    pub fn alert_threshold(env: Env) -> u32 {
+        alert_threshold(&env)
+    }
+
+    /// Whether current coverage is below the configured alert threshold.
+    pub fn is_coverage_below_threshold(env: Env) -> bool {
+        let threshold = alert_threshold(&env);
+        if threshold == 0 {
+            return false;
+        }
+        let cfg = config(&env);
+        current_coverage_bps(&env, &cfg).unwrap_or(0) < threshold
     }
 
     /// Whether a positive deposit would pass the coverage gate right now.
