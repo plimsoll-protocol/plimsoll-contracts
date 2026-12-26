@@ -121,16 +121,20 @@ entries today: every code below is covered.
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
 | 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
-| 16 | | [`InsufficientStake`](#16-insufficientstake) | |
 
 | 14 | | [`UpgradeNotProposed`](#14-upgradenotproposed) | |
 | 15 | | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | |
-| 16 | | [`SelfAlias`](#16-selfalias) | |
-| 17 | | [`Paused`](#17-paused) | |
-| 18 | | [`LedgerTooOld`](#18-ledgertooold) | |
-| 19 | | [`NoReportToRetract`](#19-noreporttoretract) | |
-| 20 | | [`TooManyReportersPerAsset`](#20-toomanyreportersperasset) | |
-| 20 | | [`UriTooShort`](#20-uritoshort) | |
+| 16 | | [`NotAWatcher`](#16-notawatcher) | |
+| 17 | | [`AlreadyDisputed`](#17-alreadydisputed) | |
+| 18 | | [`DisputeNotFound`](#18-disputenotfound) | |
+| 19 | | [`SelfAlias`](#19-selfalias) | |
+| 20 | | [`Paused`](#20-paused) | |
+| 21 | | [`InsufficientStake`](#21-insufficientstake) | |
+| 22 | | [`LedgerTooOld`](#22-ledgertooold) | |
+| 23 | | [`NoReportToRetract`](#23-noreporttoretract) | |
+| 24 | | [`TooManyReportersPerAsset`](#24-toomanyreportersperasset) | |
+| 25 | | [`UriTooShort`](#25-uritoshort) | |
+| 26 | | [`InvalidHash`](#26-invalidhash) | |
 
 ## RegistryError
 
@@ -275,14 +279,10 @@ when several apply the caller sees the first:
 | --- | --- |
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_reserve` | auth, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
-
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
@@ -508,6 +508,14 @@ when several apply the caller sees the first:
   `set_min_doc_uri_len` (`0` disables it, and an empty URI is then still
   `InvalidUri`). `doc_hash` is what proves the content, so a stable, short
   link is fine.
+
+### 26 `InvalidHash`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** `breakdown_hash` or `doc_hash` is all zeros (`[0u8; 32]`), which
+  indicates an uncomputed hash and produces an unverifiable record.
+- **Remedy:** Compute the SHA-256 digest of the off-chain breakdown or
+  attestation document and pass the non-zero 32-byte hash.
 
 ## VaultError
 

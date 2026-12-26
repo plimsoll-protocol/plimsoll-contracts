@@ -149,6 +149,7 @@ pub enum LedgerError {
     NoReportToRetract = 23,
     TooManyReportersPerAsset = 24,
     UriTooShort = 25,
+    InvalidHash = 26,
 }
 
 #[contractevent]
@@ -358,6 +359,11 @@ fn require_not_paused(env: &Env) {
     if paused_flag(env) {
         panic_with_error!(env, LedgerError::Paused);
     }
+}
+
+/// Returns `true` when every byte of `hash` is zero (an uncomputed hash).
+fn is_zero_hash(hash: &BytesN<32>) -> bool {
+    hash.to_array() == [0u8; 32]
 }
 
 fn read_persistent<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
@@ -848,6 +854,7 @@ fn check_figure_and_tier(
     sac: &Address,
     amount: i128,
     as_of: u64,
+    doc_hash: &BytesN<32>,
     doc_uri: &String,
 ) -> Result<Tier, LedgerError> {
     if paused_flag(env) {
@@ -868,6 +875,9 @@ fn check_figure_and_tier(
     };
     if amount < 0 {
         return Err(LedgerError::InvalidAmount);
+    }
+    if is_zero_hash(doc_hash) {
+        return Err(LedgerError::InvalidHash);
     }
     if doc_uri.is_empty() || doc_uri.len() > MAX_URI_LEN {
         return Err(LedgerError::InvalidUri);
@@ -909,9 +919,10 @@ fn validate_post_reserve(
     sac: &Address,
     amount: i128,
     as_of: u64,
+    doc_hash: &BytesN<32>,
     doc_uri: &String,
 ) -> Result<Tier, LedgerError> {
-    let tier = check_figure_and_tier(env, reporter, sac, amount, as_of, doc_uri)?;
+    let tier = check_figure_and_tier(env, reporter, sac, amount, as_of, doc_hash, doc_uri)?;
     let legacy = read_report(env, &DataKey::Report(sac.clone(), tier));
     let mut index = reporters(env, sac, tier);
     if let Some(previous) = legacy.as_ref() {
@@ -1178,6 +1189,7 @@ impl CoverageLedger {
     /// * [`LedgerError::NotSupplyPoster`] when `poster` is not a registered supply-poster
     /// * [`LedgerError::AssetNotListed`] when `sac` has not been listed
     /// * [`LedgerError::InvalidAmount`] when `amount` is negative
+    /// * [`LedgerError::InvalidHash`] when `breakdown_hash` is all zeros
     /// * [`LedgerError::FutureLedger`] when `ledger` is ahead of the current sequence
     /// * [`LedgerError::StaleLedger`] when `ledger` is not strictly after the previous snapshot
     ///
@@ -1204,6 +1216,9 @@ impl CoverageLedger {
         ensure_listed(&env, &sac);
         if amount < 0 {
             panic_with_error!(&env, LedgerError::InvalidAmount);
+        }
+        if is_zero_hash(&breakdown_hash) {
+            panic_with_error!(&env, LedgerError::InvalidHash);
         }
         let current_ledger = env.ledger().sequence();
         if ledger > current_ledger {
@@ -1254,8 +1269,7 @@ impl CoverageLedger {
         doc_hash: BytesN<32>,
         doc_uri: String,
     ) -> Result<(), LedgerError> {
-        let _ = doc_hash;
-        validate_post_reserve(&env, &reporter, &sac, amount, as_of, &doc_uri).map(|_| ())
+        validate_post_reserve(&env, &reporter, &sac, amount, as_of, &doc_hash, &doc_uri).map(|_| ())
     }
 
     /// Record a reserve figure for `sac`. The reporter's identity sets the
@@ -1274,6 +1288,7 @@ impl CoverageLedger {
     /// * [`LedgerError::AssetNotListed`] when `sac` has not been listed
     /// * [`LedgerError::NotReporter`] when `reporter` has no applicable role
     /// * [`LedgerError::InvalidAmount`] when `amount` is negative
+    /// * [`LedgerError::InvalidHash`] when `doc_hash` is all zeros
     /// * [`LedgerError::InvalidUri`] when `doc_uri` is empty or longer than 256 bytes
     /// * [`LedgerError::FutureTimestamp`] when `as_of` is ahead of the current ledger timestamp
     /// * [`LedgerError::ImplausibleAmount`] when the reserve-to-supply ratio is outside the plausible range
@@ -1293,7 +1308,9 @@ impl CoverageLedger {
     ) -> Tier {
         reporter.require_auth();
         require_not_paused(&env);
-        let tier = match check_figure_and_tier(&env, &reporter, &sac, amount, as_of, &doc_uri) {
+        let tier = match check_figure_and_tier(
+            &env, &reporter, &sac, amount, as_of, &doc_hash, &doc_uri,
+        ) {
             Ok(tier) => tier,
             Err(error) => panic_with_error!(&env, error),
         };

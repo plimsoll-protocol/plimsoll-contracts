@@ -2512,7 +2512,9 @@ fn recent_reports_capped_at_50() {
             &f.sac,
             &UNIT,
             &(T0 + i),
-            &hash(&f.env, (i % 255) as u8),
+            // +1 so i == 0 does not produce the all-zero hash, which
+            // post_reserve now rejects.
+            &hash(&f.env, (i % 254 + 1) as u8),
             &uri(&f.env),
         );
     }
@@ -4972,4 +4974,65 @@ fn report_page_returns_only_real_continuations() {
     let past_end = f.ledger.report_page(&Some((u32::MAX, 0)), &1);
     assert!(past_end.0.is_empty());
     assert_eq!(past_end.1, None);
+}
+
+// ---- all-zero hash rejection (#23) ----------------------------------------
+
+#[test]
+fn post_supply_rejects_all_zero_breakdown_hash() {
+    let f = listed();
+    let zero_hash = BytesN::from_array(&f.env, &[0u8; 32]);
+    let res = f
+        .ledger
+        .try_post_supply(&f.poster, &f.sac, &(100 * UNIT), &1_000, &zero_hash);
+    assert_eq!(res, Err(Ok(LedgerError::InvalidHash.into())));
+    assert_eq!(f.ledger.get_supply(&f.sac), None);
+}
+
+#[test]
+fn post_reserve_rejects_all_zero_doc_hash() {
+    let f = listed();
+    let zero_hash = BytesN::from_array(&f.env, &[0u8; 32]);
+    let res = f.ledger.try_post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(100 * UNIT),
+        &T0,
+        &zero_hash,
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::InvalidHash.into())));
+    assert_eq!(f.ledger.get_report(&f.sac, &Tier::AuditorSigned), None);
+}
+
+#[test]
+fn non_zero_hashes_with_single_set_byte_are_accepted() {
+    let f = listed();
+    let mut bytes = [0u8; 32];
+    bytes[31] = 1;
+    let non_zero = BytesN::from_array(&f.env, &bytes);
+
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(100 * UNIT), &1_000, &non_zero);
+    assert_eq!(
+        f.ledger.get_supply(&f.sac).unwrap().breakdown_hash,
+        non_zero
+    );
+
+    let tier = f.ledger.post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(100 * UNIT),
+        &T0,
+        &non_zero,
+        &uri(&f.env),
+    );
+    assert_eq!(tier, Tier::AuditorSigned);
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::AuditorSigned)
+            .unwrap()
+            .doc_hash,
+        non_zero
+    );
 }
