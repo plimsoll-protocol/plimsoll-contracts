@@ -71,6 +71,33 @@
       }
     },
     {
+      "name": "supply_feed_set",
+      "topics": [
+        "supply_feed_set",
+        "<contract>"
+      ],
+      "data": {
+        "feed_key": "<string>"
+      }
+    },
+    {
+      "name": "supply_feed_cleared",
+      "topics": [
+        "supply_feed_cleared",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "report_rate_limit_set",
+      "topics": [
+        "report_rate_limit_set"
+      ],
+      "data": {
+        "rate_limit_seconds": 60
+      }
+    },
+    {
       "name": "native_supply_enabled",
       "topics": [
         "native_supply_enabled",

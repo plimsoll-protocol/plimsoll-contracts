@@ -515,6 +515,58 @@ re-registration, and `get_reporter` keeps returning the record.
 | `set_expiry(reporter: Address, expires_at: u64)` | admin | `()` | `ReporterNotFound` | `reporter_expiry_set {reporter} expires_at` |
 | `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
 
+### Reporter inactivity warning and suspension (issue #315)
+
+Inactivity tracking is opt-in and disabled while `inactivity_threshold()` is
+`0`, so an upgraded deployment behaves as before until an admin configures it.
+`set_inactivity_policy(threshold_secs, warning_secs)` sets the idle time before
+automatic suspension and the lead time for the warning event. `warning_secs`
+must not exceed `threshold_secs`; otherwise the call raises
+`InvalidInactivityPolicy = 19`, appended to `RegistryError`.
+
+Every registration, confirmed registration, expiry renewal and
+`record_reporter_activity` write the current ledger timestamp to
+`LastActivity(Address)` and clear any warning or suspension. A reporter first
+registered before this feature falls back to `ReporterInfo.added_at`.
+Any caller may call `check_reporter_inactivity(reporter)`, so a keeper can
+drive the lifecycle without the reporter's signature:
+
+- When `idle = now - last_activity` reaches `threshold_secs`, the reporter is
+  marked suspended, `reporter_inactivity_suspended` is published once, and
+  `is_reporter_active` returns `false` (so `role_of` returns `None` and the
+  reporter cannot post).
+- Otherwise, when `warning_secs > 0` and `idle >= threshold_secs - warning_secs`,
+  `reporter_inactivity_warning` is published once with `last_active_at` and
+  `suspend_at = last_active_at + threshold_secs`. Further checks during the
+  same idle period return `Warning` without a duplicate event.
+- Below the warning window the check returns `Active` and clears any stale
+  warning marker. The returned `InactivityStatus` is `Active = 0`, `Warning =
+  1`, `Suspended = 2`.
+
+The reporter recovers with `record_reporter_activity(reporter)` (requires the
+reporter's auth) or when the admin calls `set_expiry` to renew it. `revoke`
+removes the activity, warning and suspension entries. Disabling the policy
+stops new checks; a reporter already suspended stays suspended until one of
+those reinstatements runs.
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `LastActivity(Address)` | persistent, TTL extended on write and read | `u64` (Unix timestamp) |
+| `InactivityWarned(Address)` | persistent, TTL extended on write | `bool` |
+| `InactivitySuspended(Address)` | persistent, TTL extended on write | `bool` |
+| `InactivityThreshold` | instance | `u64` seconds (default `0`, disabled) |
+| `InactivityWarning` | instance | `u64` seconds (default `0`) |
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_inactivity_policy(threshold_secs: u64, warning_secs: u64)` | admin | `()` | `InvalidInactivityPolicy` | `inactivity_policy_set threshold_secs, warning_secs` |
+| `inactivity_threshold()` | — | `u64` | — | — |
+| `inactivity_warning_secs()` | — | `u64` | — | — |
+| `record_reporter_activity(reporter: Address)` | reporter | `()` | `ReporterNotFound` | `reporter_activity_recorded {reporter} last_active_at` |
+| `reporter_last_active(reporter: Address)` | — | `Option<u64>` | — | — |
+| `is_inactivity_suspended(reporter: Address)` | — | `bool` | — | — |
+| `check_reporter_inactivity(reporter: Address)` | none (permissionless) | `InactivityStatus` | `ReporterNotFound` | `reporter_inactivity_warning {reporter} last_active_at, suspend_at`, `reporter_inactivity_suspended {reporter} last_active_at, suspended_at` |
+
 ## coverage-ledger
 
 Records what was said, and answers coverage questions.
@@ -540,6 +592,9 @@ Records what was said, and answers coverage questions.
 | `RecentReports` | persistent | `Vec<RecentReport>`: the most recently posted reports across all assets, newest first, capped at 50 |
 | `Dispute(Address, u64)` | persistent | `DisputeRecord`: an active dispute keyed by `(sac, as_of)` |
 | `DisputeHold` | instance | `u32`: number of ledgers a disputed report is frozen for (default: `DAY_IN_LEDGERS`) |
+| `SupplyFeed(Address)` | persistent | `String`: external Horizon supply feed key anchored to the asset; absent when none |
+| `LastReportAt(Address, Address)` | persistent | `u64`: last successful `post_reserve` timestamp for `(reporter, sac)` |
+| `ReportRateLimit` | instance | `u64` seconds: minimum interval between reserve posts by one reporter for one asset (default `0`, disabled) |
 
 `RecentReport` is a local `#[contracttype]` struct `{ sac: Address, report: ReserveReport }`.
 `DisputeRecord` is a local `#[contracttype]` struct `{ disputer: Address, hold_until_ledger: u32 }`.
@@ -588,10 +643,10 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `list_asset(sac: Address)` | none (permissionless) | `AssetRecord` | `NotAStellarAsset`, `AlreadyListed` | `asset_listed {sac} code, issuer` |
 | `post_supply(poster: Address, sac: Address, amount: i128, ledger: u32, breakdown_hash: BytesN<32>)` | poster | `()` | `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `StaleLedger`, `LedgerTooOld` | `supply_posted {sac} amount, ledger, breakdown_hash, poster` |
 | `batch_delist(assets: Vec<Address>)` | admin | `()` | — | `asset_delisted {sac}` for each listed asset removed |
-| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureTimestamp`, `StaleReport`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `TooManyReporters`, `TooManyReportersPerAsset` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
+| `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureTimestamp`, `StaleReport`, `RateLimited`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `TooManyReporters`, `TooManyReportersPerAsset` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
 | `set_issuer_delegate(sac: Address, delegate: Option<Address>)` | asset's issuer | `()` | `AssetNotListed` | `issuer_delegate_set {sac} delegate` when `Some`, `issuer_delegate_cleared {sac}` when `None` |
 | `get_issuer_delegate(sac: Address)` | — | `Option<Address>` | — | — |
-| `can_post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
+| `can_post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters` | — |
 | `retract_reserve(reporter: Address, sac: Address)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportToRetract` | `reserve_retracted {sac, tier} reporter, as_of` |
 | `can_post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
 | `get_asset(sac)` | — | `Option<AssetRecord>` | — | — |
@@ -607,7 +662,7 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `resolve_dispute(sac: Address, as_of: u64)` | admin | `()` | `DisputeNotFound` | `dispute_resolved {sac, as_of}` |
 | `set_dispute_hold(n: u32)` | admin | `()` | — | — |
 | `get_dispute_hold()` | — | `u32` | — | — |
-| `can_post_report(reporter: Address, asset: Address)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `TooManyReporters` | — |
+| `can_post_report(reporter: Address, asset: Address)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `RateLimited`, `TooManyReporters` | — |
 | `get_all_reports(sac)` | — | `Vec<ReserveReport>` (live, non-expired counting reports, strongest tier first, capped at `MAX_ALL_REPORTS = 20`) | — | — |
 | `last_updated(asset: Address)` | — | `Option<u64>` (the ledger timestamp of the asset's most recent reserve post; `None` when unlisted or never reported) | — | — |
 | `get_all_latest_reports(cursor: Option<u32>, limit: u32)` | — | `Vec<ReserveReport>` (one figure per (asset, reporter) pair, up to `MAX_PAIRS_PER_CALL = 50`) | — | — |
@@ -632,6 +687,11 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `is_paused()` | — | `bool` | — | — |
 | `enable_native_supply(sac, token: Address)` | admin | `()` | `AssetNotListed` | `native_supply_enabled {sac} token` |
 | `native_supply_token(sac)` | — | `Option<Address>` | — | — |
+| `set_supply_feed(sac: Address, feed_key: String)` | admin | `()` | `AssetNotListed`, `InvalidFeedKey` | `supply_feed_set {sac} feed_key` |
+| `clear_supply_feed(sac: Address)` | admin | `()` | `AssetNotListed` | `supply_feed_cleared {sac}` |
+| `get_supply_feed(sac: Address)` | — | `Option<String>` | — | — |
+| `set_report_rate_limit(rate_limit_seconds: u64)` | admin | `()` | — | `report_rate_limit_set rate_limit_seconds` |
+| `report_rate_limit()` | — | `u64` | — | — |
 | `alias_asset(old: Address, new: Address)` | admin | `()` | `AssetNotListed` (either SAC unlisted), `SelfAlias` | `asset_aliased {old, new}` |
 | `get_alias(asset: Address)` | — | `Option<Address>` | — | — |
 | `canonical_asset(asset: Address)` | — | `Address` | `AliasCycle`, `AliasMaxDepthExceeded` | — || `registry()` / `admin()` | — | `Address` | — | — |
@@ -886,7 +946,8 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `Paused = 20`, `InsufficientStake = 21`, `LedgerTooOld = 22`,
 `NoReportToRetract = 23`, `TooManyReportersPerAsset = 24`,
 `UriTooShort = 25`, `InvalidHash = 26`, `AliasCycle = 27`,
-`AliasMaxDepthExceeded = 28`.
+`AliasMaxDepthExceeded = 28`, `InvalidFeedKey = 29`,
+`RateLimited = 30`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Emergency pause
@@ -948,6 +1009,33 @@ The snapshot itself is not deleted when the opt-in is enabled, and
 `get_supply` still returns it. `post_reserve`'s plausibility check also keeps
 using the posted snapshot: the check exists to catch a reporter's unit slip,
 and the native figure is not a statement the reporter made.
+
+### Live supply feed anchor (issue #281)
+
+The chain does not fetch external data. `set_supply_feed(sac, feed_key)` is an
+admin-gated anchor that records which external Horizon supply feed key a
+listed asset refers to, under persistent `SupplyFeed(sac)`. The key is 1 to
+`MAX_SUPPLY_FEED_KEY_LEN = 256` bytes of non-space ASCII graphics; anything
+else is refused with `InvalidFeedKey = 29`. An unlisted `sac` fails with
+`AssetNotListed`. A later call replaces the key, `clear_supply_feed(sac)`
+removes it (idempotently), and `get_supply_feed(sac)` returns the current
+anchor or `None`. `batch_delist` removes the anchor with the asset. The anchor
+is a reference only: `coverage`, `is_covered`, `post_supply` and
+`enable_native_supply` keep using their existing on-chain supply sources.
+
+### Report rate limit per reporter per asset (issue #308)
+
+`set_report_rate_limit(rate_limit_seconds)` is an admin-gated instance setting
+(default `0`, disabled, so upgraded deployments are unchanged). It applies to
+every `(reporter, asset)` pair independently. When the limit is positive, a
+successful `post_reserve` stores the ledger timestamp in
+`LastReportAt(reporter, sac)`, and a further `post_reserve` by the same
+reporter for the same asset is refused with `RateLimited = 30` until
+`now >= last_report_at + rate_limit_seconds`; a post exactly at the boundary
+is accepted. Another reporter for the same asset, or the same reporter for a
+related asset, is not limited. `can_post_reserve` and `can_post_report` report
+the same `RateLimited` error without changing state. The check runs after
+`StaleReport` and before `TooManyReporters`.
 
 ### Upgrading a v0.1 deployment
 

@@ -27,7 +27,7 @@ pub const DISPUTE_HOLDING_PERIOD_SECS: u64 = 86_400;
 const MAX_TAGS: u32 = 5;
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Reporter Registry");
@@ -69,6 +69,16 @@ enum DataKey {
     /// Every reporter ever registered and not since revoked, in registration
     /// order. Append-only, so stored keys keep their discriminants.
     Reporters,
+    /// Unix timestamp of the reporter's last recorded activity.
+    LastActivity(Address),
+    /// Whether the reporter was warned during the current idle period.
+    InactivityWarned(Address),
+    /// Whether inactivity tracking suspended the reporter.
+    InactivitySuspended(Address),
+    /// Seconds of inactivity before automatic suspension. Zero disables it.
+    InactivityThreshold,
+    /// Seconds before the threshold at which the warning event fires.
+    InactivityWarning,
 }
 
 #[contracttype]
@@ -110,6 +120,7 @@ pub enum RegistryError {
     RegistrationExpired = 16,
     TooManyTags = 17,
     UntrustedLedger = 18,
+    InvalidInactivityPolicy = 19,
 }
 
 #[contractevent]
@@ -295,6 +306,48 @@ pub struct ReportRejected {
     pub dispute_count: u32,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InactivityPolicySet {
+    pub threshold_secs: u64,
+    pub warning_secs: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivityWarning {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspend_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivitySuspended {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspended_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterActivityRecorded {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+}
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum InactivityStatus {
+    Active = 0,
+    Warning = 1,
+    Suspended = 2,
+}
+
 #[contract]
 pub struct ReporterRegistry;
 
@@ -390,6 +443,62 @@ fn configured_max_reporters(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_MAX_REPORTERS_PER_ASSET)
 }
 
+fn inactivity_threshold_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::InactivityThreshold)
+        .unwrap_or(0)
+}
+
+fn inactivity_warning_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::InactivityWarning)
+        .unwrap_or(0)
+}
+
+fn read_last_activity(env: &Env, reporter: &Address) -> Option<u64> {
+    let key = DataKey::LastActivity(reporter.clone());
+    let at = env.storage().persistent().get::<_, u64>(&key);
+    if at.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    at
+}
+
+/// Record `reporter` as active now and clear any warning or inactivity
+/// suspension left from an earlier idle period.
+fn touch_reporter_activity(env: &Env, reporter: &Address) {
+    let key = DataKey::LastActivity(reporter.clone());
+    env.storage()
+        .persistent()
+        .set(&key, &env.ledger().timestamp());
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivityWarned(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivitySuspended(reporter.clone()));
+}
+
+/// A reporter's last activity, falling back to `added_at` for a reporter
+/// registered before activity tracking existed.
+fn last_activity_for(env: &Env, reporter: &Address) -> u64 {
+    if let Some(at) = read_last_activity(env, reporter) {
+        return at;
+    }
+    env.storage()
+        .persistent()
+        .get::<_, ReporterInfo>(&DataKey::Reporter(reporter.clone()))
+        .map(|info| info.added_at)
+        .unwrap_or(0)
+}
+
 fn require_registered(env: &Env, reporter: &Address) {
     if !env
         .storage()
@@ -418,6 +527,15 @@ fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
         .remove(&(soroban_sdk::symbol_short!("contact"), reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::LastActivity(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivityWarned(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivitySuspended(reporter.clone()));
     let stake_key = DataKey::Stake(reporter.clone());
     if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
         env.storage().persistent().remove(&stake_key);
@@ -541,6 +659,7 @@ fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
         .persistent()
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     index_add(env, reporter);
+    touch_reporter_activity(env, reporter);
     ReporterSet {
         reporter: reporter.clone(),
         role,
@@ -751,6 +870,7 @@ impl ReporterRegistry {
             index.push_back(reporter.clone());
             write_reporters(&env, &index);
         }
+        touch_reporter_activity(&env, &reporter);
         bump_instance(&env);
         ReporterRegistrationConfirmed {
             reporter,
@@ -1180,6 +1300,9 @@ impl ReporterRegistry {
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        // Renewal is an explicit reinstatement: clear an inactivity suspension
+        // and restart the inactivity clock.
+        touch_reporter_activity(&env, &reporter);
         bump_instance(&env);
         ReporterExpirySet {
             reporter,
@@ -1219,11 +1342,171 @@ impl ReporterRegistry {
         {
             return false;
         }
+        if env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::InactivitySuspended(reporter.clone()))
+            .unwrap_or(false)
+        {
+            return false;
+        }
         let key = DataKey::Expiry(reporter);
         match env.storage().persistent().get::<_, u64>(&key) {
             None => true,
             Some(expires_at) => env.ledger().timestamp() < expires_at,
         }
+    }
+
+    /// Configure the inactivity lifecycle. `threshold_secs` is the idle time
+    /// after which `check_reporter_inactivity` suspends a reporter; `0`
+    /// disables inactivity tracking. `warning_secs` is how long before that
+    /// threshold the warning event fires; `0` disables the warning.
+    pub fn set_inactivity_policy(env: Env, threshold_secs: u64, warning_secs: u64) {
+        admin(&env).require_auth();
+        if warning_secs > threshold_secs {
+            panic_with_error!(&env, RegistryError::InvalidInactivityPolicy);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::InactivityThreshold, &threshold_secs);
+        env.storage()
+            .instance()
+            .set(&DataKey::InactivityWarning, &warning_secs);
+        bump_instance(&env);
+        InactivityPolicySet {
+            threshold_secs,
+            warning_secs,
+        }
+        .publish(&env);
+    }
+
+    /// The configured inactivity threshold in seconds. `0` means disabled.
+    pub fn inactivity_threshold(env: Env) -> u64 {
+        inactivity_threshold_secs(&env)
+    }
+
+    /// The configured warning lead time in seconds. `0` means no warning
+    /// event before suspension.
+    pub fn inactivity_warning_secs(env: Env) -> u64 {
+        inactivity_warning_secs(&env)
+    }
+
+    /// Record the caller as active now, refreshing the inactivity clock and
+    /// lifting any warning or inactivity suspension. The reporter must still
+    /// be registered.
+    pub fn record_reporter_activity(env: Env, reporter: Address) {
+        reporter.require_auth();
+        require_registered(&env, &reporter);
+        touch_reporter_activity(&env, &reporter);
+        bump_instance(&env);
+        ReporterActivityRecorded {
+            reporter,
+            last_active_at: env.ledger().timestamp(),
+        }
+        .publish(&env);
+    }
+
+    /// The reporter's last recorded activity timestamp, or the registration
+    /// timestamp for a reporter first registered before activity tracking.
+    /// `None` when the reporter is not registered.
+    pub fn reporter_last_active(env: Env, reporter: Address) -> Option<u64> {
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Reporter(reporter.clone()))
+        {
+            return None;
+        }
+        Some(last_activity_for(&env, &reporter))
+    }
+
+    /// Whether inactivity tracking has suspended `reporter`. This is separate
+    /// from a trial expiry set with `set_expiry`; a suspended reporter is
+    /// inactive until it records activity or the admin renews its expiry.
+    pub fn is_inactivity_suspended(env: Env, reporter: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::InactivitySuspended(reporter))
+            .unwrap_or(false)
+    }
+
+    /// Check a registered reporter for inactivity and advance its lifecycle.
+    /// Permissionless: keepers may call it periodically. Returns `Active`
+    /// when idle time is below the warning threshold, `Warning` inside the
+    /// warning window before suspension, and `Suspended` once the threshold is
+    /// reached. Each event fires once per idle period: repeated checks do not
+    /// repeat a warning or suspension, and recorded activity starts a fresh
+    /// period.
+    pub fn check_reporter_inactivity(env: Env, reporter: Address) -> InactivityStatus {
+        require_registered(&env, &reporter);
+        let threshold = inactivity_threshold_secs(&env);
+        if threshold == 0 {
+            return InactivityStatus::Active;
+        }
+        let warning = inactivity_warning_secs(&env);
+        let last_active_at = last_activity_for(&env, &reporter);
+        let now = env.ledger().timestamp();
+        let idle = now.saturating_sub(last_active_at);
+        let suspend_key = DataKey::InactivitySuspended(reporter.clone());
+        let warned_key = DataKey::InactivityWarned(reporter.clone());
+
+        if idle >= threshold {
+            if env
+                .storage()
+                .persistent()
+                .get::<_, bool>(&suspend_key)
+                .unwrap_or(false)
+            {
+                return InactivityStatus::Suspended;
+            }
+            env.storage().persistent().set(&suspend_key, &true);
+            env.storage().persistent().extend_ttl(
+                &suspend_key,
+                PERSISTENT_THRESHOLD,
+                PERSISTENT_EXTEND_TO,
+            );
+            env.storage().persistent().remove(&warned_key);
+            bump_instance(&env);
+            ReporterInactivitySuspended {
+                reporter,
+                last_active_at,
+                suspended_at: now,
+            }
+            .publish(&env);
+            return InactivityStatus::Suspended;
+        }
+
+        if warning > 0 {
+            let warning_at = threshold.saturating_sub(warning);
+            if idle >= warning_at {
+                if !env
+                    .storage()
+                    .persistent()
+                    .get::<_, bool>(&warned_key)
+                    .unwrap_or(false)
+                {
+                    env.storage().persistent().set(&warned_key, &true);
+                    env.storage().persistent().extend_ttl(
+                        &warned_key,
+                        PERSISTENT_THRESHOLD,
+                        PERSISTENT_EXTEND_TO,
+                    );
+                    bump_instance(&env);
+                    ReporterInactivityWarning {
+                        reporter,
+                        last_active_at,
+                        suspend_at: last_active_at.saturating_add(threshold),
+                    }
+                    .publish(&env);
+                }
+                return InactivityStatus::Warning;
+            }
+        }
+
+        if env.storage().persistent().has(&warned_key) {
+            env.storage().persistent().remove(&warned_key);
+        }
+        InactivityStatus::Active
     }
 
     pub fn transfer_admin(env: Env, new_admin: Address) {
