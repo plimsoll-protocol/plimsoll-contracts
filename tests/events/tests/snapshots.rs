@@ -325,6 +325,17 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.env.ledger().set_timestamp(T0 + 60);
+    f.ledger.post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &(10 * UNIT),
+        &(T0 + 60),
+        &BytesN::from_array(&f.env, &[5; 32]),
+        &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
     // The registry address stands in as the token: enabling does not call it,
     // and the event only records the opt-in.
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
@@ -370,6 +381,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_delisted",
         "supply_posted",
         "reserve_posted",
+        "reserve_delta_posted",
         "native_supply_enabled",
         "paused",
         "unpaused",
@@ -433,7 +445,19 @@ fn covered_vault_event_schema_matches_the_snapshot() {
 
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
+    vault.set_approved_reserve(&f.sac, &true);
+    events.extend(take(&f.env, &vault_id));
+
+    vault.set_reserve_whitelist_enabled(&true);
+    events.extend(take(&f.env, &vault_id));
+
     vault.deposit(&user, &(40 * UNIT));
+    events.extend(take(&f.env, &vault_id));
+
+    vault.record_reserve_snapshot();
+    events.extend(take(&f.env, &vault_id));
+
+    vault.set_approved_reserve(&f.sac, &false);
     events.extend(take(&f.env, &vault_id));
 
     vault.request_withdraw(&user, &(10 * UNIT));
@@ -450,7 +474,10 @@ fn covered_vault_event_schema_matches_the_snapshot() {
 
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
+        "reserve_approval_changed",
+        "reserve_whitelist_toggled",
         "deposited",
+        "reserve_snapshot_recorded",
         "withdrawal_queued",
         "withdrawn",
         "vault_admin_proposed",

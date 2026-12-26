@@ -2,6 +2,25 @@
   "contract": "covered-vault",
   "events": [
     {
+      "name": "reserve_approval_changed",
+      "topics": [
+        "reserve_approval_changed",
+        "<contract>"
+      ],
+      "data": {
+        "approved": "True"
+      }
+    },
+    {
+      "name": "reserve_whitelist_toggled",
+      "topics": [
+        "reserve_whitelist_toggled"
+      ],
+      "data": {
+        "enabled": "True"
+      }
+    },
+    {
       "name": "deposited",
       "topics": [
         "deposited",
@@ -10,6 +29,38 @@
       "data": {
         "amount": 400000000,
         "balance_after": 400000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 400000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 400000000
+      }
+    },
+    {
+      "name": "reserve_approval_changed",
+      "topics": [
+        "reserve_approval_changed",
+        "<contract>"
+      ],
+      "data": {
+        "approved": "False"
       }
     },
     {
@@ -32,6 +83,17 @@
       "data": {
         "amount": 100000000,
         "balance_after": 300000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 300000000
       }
     },
     {

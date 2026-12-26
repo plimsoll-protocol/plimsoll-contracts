@@ -1,10 +1,10 @@
 {
-  "_comment": "Byte ceiling per contract wasm, checked by scripts/check_wasm_sizes.py against target/wasm32v1-none/release after `stellar contract build`. Raise a budget deliberately, in the commit that needs the room, so growth is argued for rather than absorbed. These budgets were re-measured on 2026-12-25 after reconstructing main from a corrupted auto-merge state: coverage_ledger 55956, covered_vault 17477, reporter_registry 34094, and the upgrade fixtures equal to their real contract (each compiles that contract's lib.rs). Each budget is the measured size plus ~10% headroom. The earlier size-budgets.json had been corrupted into several concatenated copies and listed optimized-era numbers far below the current unoptimized release sizes; tighten these as a future change shrinks the wasm. covered_vault was raised 19500 -> 22700 on 2026-12-26 for the append-only audit log (#372), which records every vault mutation: measured 20634 bytes, plus the same ~10% headroom. reporter_registry and its upgrade fixture were raised 38000 -> 44200 on 2026-12-26 for transfer_identity (#270), which moves every per-reporter storage entry and re-points the category reverse index: measured 40124 bytes, plus the same ~10% headroom.",
+  "_comment": "Byte ceiling per contract wasm, checked by scripts/check_wasm_sizes.py against target/wasm32v1-none/release after `stellar contract build`. Raise a budget deliberately, in the commit that needs the room, so growth is argued for rather than absorbed. These budgets were re-measured on 2026-12-25 after reconstructing main from a corrupted auto-merge state: coverage_ledger 55956, covered_vault 17477, reporter_registry 34094, and the upgrade fixtures equal to their real contract (each compiles that contract's lib.rs). Each budget is the measured size plus ~10% headroom. The earlier size-budgets.json had been corrupted into several concatenated copies and listed optimized-era numbers far below the current unoptimized release sizes; tighten these as a future change shrinks the wasm. Raises on 2026-12-26: covered_vault 19500 -> 22700 for the vault audit log (#372) and on to 29600 for the reserve whitelist and snapshot ring (#389, measured 26909); reporter_registry and its fixture 38000 -> 44200 for transfer_identity (#381, measured 40424); coverage_ledger and its fixture 62000 -> 68500 for the alias resolution chain (#380) plus delta reporting (#389, measured 62152).",
   "budgets": {
-    "coverage_ledger": 62000,
-    "covered_vault": 22700,
+    "coverage_ledger": 68500,
+    "covered_vault": 29600,
     "reporter_registry": 44200,
-    "upgrade_fixture_ledger": 62000,
+    "upgrade_fixture_ledger": 68500,
     "upgrade_fixture_registry": 44200
   }
 }

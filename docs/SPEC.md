@@ -898,7 +898,7 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `Paused = 20`, `InsufficientStake = 21`, `LedgerTooOld = 22`,
 `NoReportToRetract = 23`, `TooManyReportersPerAsset = 24`,
 `UriTooShort = 25`, `InvalidHash = 26`, `AliasCycle = 27`,
-`AliasMaxDepthExceeded = 28`.
+`AliasMaxDepthExceeded = 28`, `NoPreviousReport = 29`.
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
 ### Emergency pause
@@ -1296,6 +1296,45 @@ Actions: `Initialized`, `ThresholdsUpdated`, `Deposit`, `WithdrawalRequested`,
 - `get_audit_log(start: u64, limit: u32) -> Vec<AuditEntry>`: oldest first,
   at most 50 entries. No auth.
 - `audit_log_count() -> u64`: entries written so far. No auth.
+
+### Delta reporting, reserve whitelist and reserve snapshots (issues #297, #307, #280)
+
+`post_reserve_delta(reporter, sac, delta, as_of, doc_hash, doc_uri)` restates
+the reporter's own latest figure at the tier they speak at now by a signed
+`delta`, instead of resubmitting the whole amount. The resulting figure goes
+through every `post_reserve` check (tier, plausibility, staleness, reporter
+caps, document floor) and is stored as a full `ReserveReport`, emitting
+`reserve_posted` with the resulting amount followed by
+`reserve_delta_posted {sac, tier} delta, amount_after, reporter, as_of`.
+`delta == 0`, a result below zero, and overflow are `InvalidAmount`; a
+reporter with no stored figure at their current tier (including after a role
+change) gets `NoPreviousReport = 29` and must post a full figure first. The
+document attests the resulting figure, not just the change.
+
+The covered vault gains an opt-in reserve denomination whitelist.
+`set_approved_reserve(asset, approved)` (admin, idempotent, returning
+whether the set changed) maintains the approved set;
+`set_reserve_whitelist_enabled(bool)` (admin) turns enforcement on. It is off
+by default, including on vaults deployed before it existed, so enabling it is
+the deliberate step that starts refusing deposits whose configured asset is
+not approved, with `ReserveAssetNotApproved = 9`. Removal never affects
+existing balances or withdrawals. `can_deposit()` reflects the whitelist as
+well as coverage. Events: `reserve_approval_changed {asset} approved`,
+`reserve_whitelist_toggled enabled`.
+
+For auditors, the vault records reserve snapshots: `ReserveSnapshot { asset,
+total_reserves, ledger, timestamp }`, where `total_reserves` is the vault's
+whole token balance. Deposits and withdrawals record one automatically;
+`record_reserve_snapshot()` (admin) records one on demand. Storage is a
+bounded ring of the most recent `MAX_RESERVE_SNAPSHOTS = 32` ledgers (a second
+record in one ledger replaces the first), emitting
+`reserve_snapshot_recorded {asset} total_reserves, ledger`.
+`reserve_snapshot_at(ledger)` returns the snapshot recorded at or before that
+ledger, or `None` when the ring holds nothing that old;
+`latest_reserve_snapshot()` reads the newest entry. Soroban
+cannot reconstruct state at a past ledger, so snapshots answer only from when
+this feature was deployed and only for retained ledgers; older history lives
+in events, off-chain. Both contracts' `version()` is now 2.
 
 ## User flow → function map
 

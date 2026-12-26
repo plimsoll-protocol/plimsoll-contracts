@@ -139,6 +139,7 @@ entries today: every code below is covered.
 | 26 | | [`InvalidHash`](#26-invalidhash) | |
 | 27 | | [`AliasCycle`](#27-aliascycle) | |
 | 28 | | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) | |
+| 29 | | [`NoPreviousReport`](#29-nopreviousreport) | |
 
 ## RegistryError
 
@@ -520,6 +521,13 @@ when several apply the caller sees the first:
   indicates an uncomputed hash and produces an unverifiable record.
 - **Remedy:** Compute the SHA-256 digest of the off-chain breakdown or
   attestation document and pass the non-zero 32-byte hash.
+### 29 `NoPreviousReport`
+
+- **Raised by:** `post_reserve_delta`.
+- **Cause:** The reporter has no stored figure for the asset at the tier
+  they speak at now, so there is nothing to apply a delta to. This includes
+  a reporter whose role changed since their last report.
+- **Remedy:** Post a full figure with `post_reserve` first, then use deltas.
 
 ### 27 `AliasCycle`
 
@@ -608,6 +616,15 @@ users meet most.
 - **Cause:** The queued withdrawal's `available_at` is later than the current
   ledger timestamp.
 - **Remedy:** Retry at or after `available_at`.
+
+### 9 `ReserveAssetNotApproved`
+
+- **Raised by:** `deposit`.
+- **Cause:** The reserve denomination whitelist is enabled and the vault's
+  configured asset is not in the approved set.
+- **Remedy:** The vault admin approves the asset with
+  `set_approved_reserve(asset, true)`, or disables the whitelist. Withdrawals are
+  never blocked by this error.
 
 ## Errors from the asset contract
 
