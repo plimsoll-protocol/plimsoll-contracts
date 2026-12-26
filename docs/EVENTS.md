@@ -594,3 +594,15 @@ UPDATE_SNAPSHOTS=1 cargo test -p plimsoll-event-snapshots
 The snapshot records field **types and values that are not caller-specific**
 (numbers, symbols, the tier topic), not addresses or hashes, because those are
 random in the test host and are not part of the schema.
+
+
+## Events added by #247, #248, #249, #250
+
+- Ledger: `asset_group_created` (topics: `group`; data: `min_bps`, `max_age`,
+  `min_tier`), `asset_group_member_added` (topics: `group`, `sac`),
+  `asset_group_member_removed` (topics: `group`, `sac`), `asset_group_dissolved`
+  (topic: `group`), `min_coverage_window_updated` (data: `min_max_age`).
+- Vault: `emergency_withdrawal_proposed` (topics: `owner`, `to`, `amount`,
+  `unlock_at`), `emergency_withdrawal_executed` (topics: `owner`, `to`,
+  `amount`), `emergency_withdrawal_cancelled` (topic: `owner`).
+- Registry: `score_decay_updated` (data: `decay_ledgers`).

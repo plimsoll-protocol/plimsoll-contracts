@@ -1101,3 +1101,99 @@ errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 - On-chain dispute of supply figures. Watchers recompute off-chain; disputes
   are tracked as an open issue.
 - Zero-knowledge proof of individual holder inclusion.
+
+
+## Asset groups (#247)
+
+An asset group bundles related assets under one shared coverage policy. Groups
+are created and changed by the ledger admin.
+
+- `create_asset_group(group: Symbol, min_bps: u32, max_age: u64, min_tier: Tier)`:
+  creates an empty group. The admin must authorise. `GroupAlreadyExists` when
+  the id is taken. `min_bps` is the shared ratio floor, `max_age` the shared
+  age ceiling (must not be below `min_coverage_window`), and `min_tier` the
+  weakest accepted report tier.
+- `add_asset_to_group(group: Symbol, sac: Address)` / `remove_asset_from_group(group: Symbol, sac: Address)`:
+  admin-only membership edits. Errors: `GroupNotFound`, `AssetNotListed`,
+  `AlreadyGroupMember`, `NotGroupMember`.
+- `dissolve_asset_group(group: Symbol)`: admin-only removal of the group and its
+  policy. Emits `AssetGroupDissolved`.
+- `get_asset_group(group: Symbol) -> Option<AssetGroup>`: reads a group and
+  extends its TTL when present.
+- `asset_groups() -> Vec<Symbol>`: ids of all existing groups.
+- `group_coverage(group: Symbol) -> Option<Coverage>`: returns the aggregate
+  coverage of every member (summed supply, summed reserves, ratio derived from
+  the sums, oldest timestamps) only when every member is listed and passes the
+  group's own `min_bps`, `max_age`, and `min_tier`. `None` when the group is
+  missing, empty, or any member fails.
+- `is_group_covered(group: Symbol) -> bool`: true when `group_coverage` is
+  `Some`.
+
+Errors appended: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+`AlreadyGroupMember = 28`, `NotGroupMember = 29`.
+
+Events (`#[contractevent]`): `AssetGroupCreated` (`group` topic, `min_bps`,
+`max_age`, `min_tier`), `AssetGroupMemberAdded` (`group` topic, `sac` topic),
+`AssetGroupMemberRemoved` (`group` topic, `sac` topic), `AssetGroupDissolved`
+(`group` topic).
+
+Storage: `AssetGroup(group)` persistent, `GroupIndex` persistent.
+
+## Minimum coverage window (#249)
+
+The ledger admin can set a floor on the `max_age` accepted by coverage queries
+and policy creation.
+
+- `set_min_coverage_window(min_max_age: u64)`: admin-only. Sets the floor in
+  seconds. Default is `0` (no floor), so upgraded ledgers keep old behaviour.
+  Emits `MinCoverageWindowUpdated { min_max_age }`.
+- `min_coverage_window() -> u64`: current floor, `0` when unset.
+- Coverage queries (`is_covered`, `is_covered_at`, `coverage_status`,
+  `coverage_bps`, `historical_coverage_bps`, `sign_coverage`) and
+  `create_asset_group` reject a `max_age` below the floor with
+  `CoverageWindowTooShort = 30`. A value equal to the floor is accepted.
+
+Storage: `MinCoverageWindow` instance `u64`.
+
+## Emergency withdrawal override (#248)
+
+The vault admin may schedule an emergency withdrawal that bypasses coverage,
+withdrawal delay, and approver checks after a mandatory 48-hour time-lock.
+
+- `propose_emergency_withdrawal(owner: Address, to: Address, amount: i128) -> u64`:
+  admin-only. Checks `amount > 0` and `owner`'s vault balance. Rejects a second
+  pending request with `EmergencyWithdrawalPending = 9`. Returns `unlock_at`
+  (`now + 48 hours`). Emits `EmergencyWithdrawalProposed`.
+- `execute_emergency_withdrawal() -> i128`: admin-only. Requires a pending
+  request (`NoEmergencyWithdrawal = 10`), `now >= unlock_at`
+  (`EmergencyLocked = 11`), and enough balance (`InsufficientBalance`).
+  Deducts `owner`, transfers the asset to `to`, clears the request, emits
+  `EmergencyWithdrawalExecuted`, returns the owner's remaining balance.
+- `cancel_emergency_withdrawal()`: admin-only; clears a pending request or
+  raises `NoEmergencyWithdrawal`; emits `EmergencyWithdrawalCancelled`.
+- `pending_emergency_withdrawal() -> Option<EmergencyWithdrawal>`: view of
+  `{ owner, to, amount, unlock_at }`.
+
+Storage: `EmergencyWithdrawal` instance. Constant
+`EMERGENCY_WITHDRAWAL_DELAY_SECS = 172_800`.
+
+## Reporter score decay (#250)
+
+A reporter's reputation score decays while they post no accepted report.
+
+- Data: `LastReportLedger(Address)` persistent, `ScoreDecayLedgers` instance.
+- `set_score_decay_ledgers(decay_ledgers: u32)`: admin-only. `0` disables
+  decay (the default). Emits `ScoreDecayUpdated { decay_ledgers }`.
+- `score_decay_ledgers() -> u32`: configured window.
+- `get_reporter_score(reporter: Address) -> i32`: returns the effective score.
+  When decay is enabled and the reporter has a `LastReportLedger`, one point is
+  subtracted for each full `decay_ledgers` ledgers elapsed since that ledger.
+- `last_report_ledger(reporter: Address) -> Option<u32>`: the ledger of the last
+  accepted report.
+- `record_report_outcome(ledger, reporter, accepted)`: unchanged authority
+  (trusted ledger only). An accepted outcome stores the current ledger as
+  `LastReportLedger` and adds one point to the effective score; a rejected
+  outcome subtracts one point. Emits `ReputationChanged`.
+
+Storage: `LastReportLedger(Address)` persistent with TTL extension;
+`ScoreDecayLedgers` instance.

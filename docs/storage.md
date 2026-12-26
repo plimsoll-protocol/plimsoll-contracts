@@ -68,3 +68,12 @@ Assuming a 5-second ledger close time (`DAY_IN_LEDGERS = 17_280`):
 | --- | --- | --- | --- | --- |
 | `Config` | `instance` | `VaultConfig` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `__constructor`, `deposit` (note: `withdraw`, `balance`, `config`, `can_deposit` read `Config` without extending instance TTL) |
 | `Balance(Address)` | `persistent` | `i128` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `deposit` (read & write), `withdraw` (read & write when non-zero; removed when balance reaches `0`), `balance` (read when `Some`) |
+
+
+## Storage added by #247, #248, #249, #250
+
+- Ledger persistent: `AssetGroup(group)`, `GroupIndex`. Instance:
+  `MinCoverageWindow`.
+- Vault instance: `EmergencyWithdrawal`.
+- Registry persistent: `LastReportLedger(reporter)`. Instance:
+  `ScoreDecayLedgers`.

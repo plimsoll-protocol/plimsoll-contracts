@@ -608,3 +608,12 @@ every contract:
 - **A footprint or archived-entry failure**: the transaction was built without
   restoring an archived entry it needs. Re-simulate and submit what
   simulation returns. See [SPEC.md](SPEC.md#archival-behaviour).
+
+
+## Errors added by #247, #248, #249
+
+- Ledger: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+  `AlreadyGroupMember = 28`, `NotGroupMember = 29`,
+  `CoverageWindowTooShort = 30`.
+- Vault: `EmergencyWithdrawalPending = 9`, `NoEmergencyWithdrawal = 10`,
+  `EmergencyLocked = 11`.
