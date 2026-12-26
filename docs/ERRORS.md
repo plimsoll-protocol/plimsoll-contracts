@@ -102,7 +102,7 @@ entries today: every code below is covered.
 | 11 | [`DuplicateDispute`](#11-duplicatedispute) | [`InvalidUri`](#11-invaliduri) | [`InvalidLockDuration`](#11-invalidlockduration) |
 | 12 | [`DisputeAlreadyRejected`](#12-disputealreadyrejected) | [`ImplausibleAmount`](#12-implausibleamount) | [`StakeLocked`](#12-stakelocked) |
 | 13 | [`HoldingPeriodElapsed`](#13-holdingperiodelapsed) | [`TooManyReporters`](#13-toomanyreporters) | [`NotLocked`](#13-notlocked) |
-| 14 | [`InvalidConfirmWindow`](#14-invalidconfirmwindow) | [`UpgradeNotProposed`](#14-upgradenotproposed) |  |
+| 14 | [`InvalidConfirmWindow`](#14-invalidconfirmwindow) | [`UpgradeNotProposed`](#14-upgradenotproposed) | [`InvalidFee`](#14-invalidfee) |
 | 15 | [`PendingRegistrationNotFound`](#15-pendingregistrationnotfound) | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) |  |
 | 16 | [`RegistrationExpired`](#16-registrationexpired) | [`NotAWatcher`](#16-notawatcher) |  |
 | 17 | [`TooManyTags`](#17-toomanytags) | [`AlreadyDisputed`](#17-alreadydisputed) |  |
@@ -116,7 +116,7 @@ entries today: every code below is covered.
 | 25 | [`SelfEndorsement`](#25-selfendorsement) | [`UriTooShort`](#25-uritooshort) |  |
 | 26 | [`InvalidInactivityPolicy`](#26-invalidinactivitypolicy) | [`InvalidHash`](#26-invalidhash) |  |
 | 27 | [`NotWhitelisted`](#27-notwhitelisted) | [`AliasCycle`](#27-aliascycle) |  |
-| 28 |  | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) |  |
+| 28 | [`ReporterBanned`](#28-reporterbanned) | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) |  |
 | 29 |  | [`NoPreviousReport`](#29-nopreviousreport) |  |
 | 30 |  | [`InvalidFeedKey`](#30-invalidfeedkey) |  |
 | 31 |  | [`RateLimited`](#31-ratelimited) |  |
@@ -321,6 +321,14 @@ users.
 - **Cause:** `amount` is more than this delegator locked for this reporter.
 - **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
   most that amount.
+### 28 `ReporterBanned`
+
+- **Raised by:** `set_reporter(reporter, role, name)`.
+- **Cause:** `reporter` is on the ban list. A ban is permanent:
+  `ban_reporter` records it and there is no call that removes it.
+- **Remedy:** Nobody can register that address again. Use a different
+  address, and check `is_banned(reporter)` before asking an admin to register
+  one.
 
 ## LedgerError
 
@@ -729,6 +737,13 @@ users meet most.
 - **Cause:** The account has no stake lock entry.
 - **Remedy:** Check `stake_lock_until(account)` first; nothing needs clearing
   when it returns `None`.
+### 14 `InvalidFee`
+
+- **Raised by:** `set_fee(fee_bps, recipient)`.
+- **Cause:** `fee_bps` is greater than `MAX_FEE_BPS = 1_000` (10%). The vault
+  refuses a fee large enough to change what a deposit is really for.
+- **Remedy:** Pass a fee between `0` and `1_000` basis points. `0` turns the
+  fee off.
 
 ## Errors from the asset contract
 

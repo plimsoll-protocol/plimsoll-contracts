@@ -5,7 +5,8 @@ use super::*;
 use plimsoll_types::RegistryRole;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    Address, Bytes, BytesN, Env, String, Symbol, Vec,
+    xdr::ContractEventBody,
+    Address, Bytes, BytesN, Env, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -2547,4 +2548,93 @@ fn withdraw_delegated_stake_requires_delegator_auth() {
         .try_withdraw_delegated_stake(&delegator, &reporter, &10)
         .is_err());
     assert_eq!(client.stake_of(&reporter), 100);
+}
+
+// ---- ban list (#254) ------------------------------------------------------
+
+fn last_event_name(env: &Env, client: &ReporterRegistryClient) -> Symbol {
+    let events = env.events().all().filter_by_contract(&client.address);
+    let event = events.events().last().expect("an event was emitted");
+    let ContractEventBody::V0(body) = &event.body;
+    let topic = Val::try_from_val(env, &body.topics.first().unwrap()).unwrap();
+    Symbol::try_from_val(env, &topic).unwrap()
+}
+
+#[test]
+fn is_banned_is_false_by_default() {
+    let (env, _admin, client) = setup();
+    assert!(!client.is_banned(&Address::generate(&env)));
+}
+
+#[test]
+fn ban_blocks_first_time_registration() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.ban_reporter(&who);
+    assert!(client.is_banned(&who));
+
+    let res = client.try_set_reporter(&who, &Role::Auditor, &String::from_str(&env, "x"));
+    assert_eq!(res, Err(Ok(RegistryError::ReporterBanned.into())));
+    assert_eq!(client.role_of(&who), None);
+}
+
+#[test]
+fn ban_removes_a_registered_reporter() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "acme"));
+    client.top_up_stake(&who, &(10 * 10_000_000));
+
+    client.ban_reporter(&who);
+
+    assert_eq!(client.role_of(&who), None);
+    assert_eq!(client.get_reporter(&who), None);
+    assert_eq!(client.stake_of(&who), 0);
+    assert!(client.is_banned(&who));
+}
+
+#[test]
+fn ban_emits_reporter_banned_and_blocks_for_good() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+
+    client.ban_reporter(&who);
+    assert_eq!(
+        last_event_name(&env, &client),
+        Symbol::new(&env, "reporter_banned")
+    );
+
+    // Banning again is allowed and still blocks.
+    client.ban_reporter(&who);
+    assert_eq!(
+        client.try_set_reporter(&who, &Role::Transcriber, &String::from_str(&env, "y")),
+        Err(Ok(RegistryError::ReporterBanned.into()))
+    );
+}
+
+#[test]
+fn a_revoked_reporter_can_be_re_registered_but_a_banned_one_cannot() {
+    let (env, _admin, client) = setup();
+    let revoked = Address::generate(&env);
+    let banned = Address::generate(&env);
+    client.set_reporter(&revoked, &Role::Auditor, &String::from_str(&env, "a"));
+    client.revoke(&revoked);
+    client.set_reporter(&banned, &Role::Auditor, &String::from_str(&env, "b"));
+    client.ban_reporter(&banned);
+
+    client.set_reporter(&revoked, &Role::Auditor, &String::from_str(&env, "a again"));
+    assert_eq!(client.role_of(&revoked), Some(Role::Auditor));
+    assert_eq!(
+        client.try_set_reporter(&banned, &Role::Auditor, &String::from_str(&env, "b again")),
+        Err(Ok(RegistryError::ReporterBanned.into()))
+    );
+}
+
+#[test]
+fn ban_requires_the_admin() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    env.mock_auths(&[]);
+    assert!(client.try_ban_reporter(&who).is_err());
+    assert!(!client.is_banned(&who));
 }

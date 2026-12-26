@@ -179,6 +179,22 @@ pub enum AggregationStrategy {
     Min = 3,
 }
 
+/// What kind of value a listed asset represents.
+///
+/// The numbers are stable codes: adding a variant appends, it never
+/// renumbers, so a stored tag keeps its meaning. A tag is a label only; it
+/// never changes coverage, listing or a gate.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AssetTag {
+    Stablecoin = 1,
+    Commodity = 2,
+    Fiat = 3,
+    Crypto = 4,
+    Other = 5,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {
@@ -428,6 +444,16 @@ pub trait RegistryInterface {
 #[contractclient(name = "SupplyTokenClient")]
 pub trait SupplyTokenInterface {
     fn total_supply(env: Env) -> i128;
+}
+
+/// The subset of a coverage hook contract that coverage-ledger calls.
+///
+/// The ledger notifies the registered hook after every write that can change
+/// an asset's coverage. The call is best effort: a hook that fails or traps
+/// is ignored, so it can never block a post.
+#[contractclient(name = "CoverageHookClient")]
+pub trait CoverageHookInterface {
+    fn coverage_changed(env: Env, asset: Address);
 }
 
 /// The subset of coverage-ledger that consumers call.

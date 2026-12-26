@@ -21,6 +21,16 @@
       }
     },
     {
+      "name": "fee_set",
+      "topics": [
+        "fee_set",
+        "<account>"
+      ],
+      "data": {
+        "fee_bps": 250
+      }
+    },
+    {
       "name": "deposited",
       "topics": [
         "deposited",
@@ -28,7 +38,7 @@
       ],
       "data": {
         "amount": 400000000,
-        "balance_after": 400000000
+        "balance_after": 390000000
       }
     },
     {
@@ -39,7 +49,19 @@
       ],
       "data": {
         "ledger": 1000,
-        "total_reserves": 400000000
+        "total_reserves": 390000000
+      }
+    },
+    {
+      "name": "fee_charged",
+      "topics": [
+        "fee_charged",
+        "<account>",
+        "<account>"
+      ],
+      "data": {
+        "fee": 10000000,
+        "net": 390000000
       }
     },
     {
@@ -50,7 +72,7 @@
       ],
       "data": {
         "ledger": 1000,
-        "total_reserves": 400000000
+        "total_reserves": 390000000
       }
     },
     {
@@ -82,7 +104,7 @@
       ],
       "data": {
         "amount": 100000000,
-        "balance_after": 300000000
+        "balance_after": 290000000
       }
     },
     {
@@ -93,7 +115,7 @@
       ],
       "data": {
         "ledger": 1000,
-        "total_reserves": 300000000
+        "total_reserves": 290000000
       }
     },
     {

@@ -8,11 +8,11 @@ mod pagination;
 use plimsoll_types::PROTOCOL_VERSION;
 use plimsoll_types::{
     attestation::encode_coverage_attestation, coverage_bps, coverage_bps as compute_bps,
-    AggregationStrategy, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
-    RegistryClient, ReserveEntry, ReserveReport, Role, StaleInfo, SupplySnapshot,
-    SupplyTokenClient, Tier, DAY_IN_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
-    SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
+    AggregationStrategy, AssetRecord, AssetTag, Coverage, CoverageHookClient, CoverageStatus,
+    CoveredInfo, PendingUpgrade, RegistryClient, ReserveEntry, ReserveReport, Role, StaleInfo,
+    SupplySnapshot, SupplyTokenClient, Tier, DAY_IN_LEDGERS, INSTANCE_EXTEND_TO,
+    INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO,
+    PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
@@ -140,6 +140,10 @@ enum DataKey {
     LastReportAt(Address, Address),
     /// Minimum seconds between reserve posts by one reporter for one asset.
     ReportRateLimit,
+    /// Optional category label for a listed asset.
+    AssetTag(Address),
+    /// The one contract notified after every coverage write.
+    CoverageHook,
 }
 
 #[contracterror]
@@ -340,6 +344,20 @@ pub struct TtlGraceUpdated {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageHookSet {
+    pub hook: Option<Address>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetTagged {
+    #[topic]
+    pub sac: Address,
+    pub tag: AssetTag,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetAliased {
     #[topic]
     pub old: Address,
@@ -527,6 +545,17 @@ fn read_or_peek<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
         peek(env, key)
     } else {
         read_persistent(env, key)
+    }
+}
+
+/// Notify the registered hook that `sac`'s coverage may have changed.
+///
+/// Best effort by design: a hook that traps, runs out of resources or does
+/// not implement the interface must not roll back the post that triggered it,
+/// so its result is discarded.
+fn notify_coverage_hook(env: &Env, sac: &Address) {
+    if let Some(hook) = read_persistent::<Address>(env, &DataKey::CoverageHook) {
+        let _ = CoverageHookClient::new(env, &hook).try_coverage_changed(sac);
     }
 }
 
@@ -1465,6 +1494,9 @@ fn post_reserve_inner(
         doc_uri,
     }
     .publish(env);
+    // Notified here rather than in `post_reserve`, so a figure arriving through
+    // `post_reserve_delta` or a `post_reserves` batch reaches the hook too.
+    notify_coverage_hook(env, &sac);
     tier
 }
 
@@ -1715,6 +1747,7 @@ impl CoverageLedger {
             poster,
         }
         .publish(&env);
+        notify_coverage_hook(&env, &sac);
     }
 
     /// Check whether the reporter's complete reserve post, figure included,
@@ -2008,12 +2041,13 @@ impl CoverageLedger {
             &false,
         );
         ReserveRetracted {
-            sac,
+            sac: sac.clone(),
             tier,
             reporter,
             as_of: report.as_of,
         }
         .publish(&env);
+        notify_coverage_hook(&env, &sac);
     }
 
     pub fn get_asset(env: Env, sac: Address) -> Option<AssetRecord> {
@@ -2069,6 +2103,39 @@ impl CoverageLedger {
             Ok(resolved) => resolved,
             Err(e) => panic_with_error!(&env, e),
         }
+    }
+
+    /// Label a listed asset with its category. Admin-gated; replaces any
+    /// previous tag. The tag is metadata and never changes coverage.
+    pub fn set_asset_tag(env: Env, sac: Address, tag: AssetTag) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &sac);
+        write_persistent(&env, &DataKey::AssetTag(sac.clone()), &tag);
+        bump_instance(&env);
+        AssetTagged { sac, tag }.publish(&env);
+    }
+
+    /// The asset's category label, or `None` when it has not been tagged.
+    pub fn get_asset_tag(env: Env, sac: Address) -> Option<AssetTag> {
+        read_persistent(&env, &DataKey::AssetTag(sac))
+    }
+
+    /// Register the one contract the ledger notifies after every coverage
+    /// write, or pass `None` to remove it. Admin-gated.
+    pub fn set_coverage_hook(env: Env, hook: Option<Address>) {
+        admin(&env).require_auth();
+        let key = DataKey::CoverageHook;
+        match hook.clone() {
+            Some(hook) => write_persistent(&env, &key, &hook),
+            None => env.storage().persistent().remove(&key),
+        }
+        bump_instance(&env);
+        CoverageHookSet { hook }.publish(&env);
+    }
+
+    /// The registered coverage hook, or `None` when there is none.
+    pub fn coverage_hook(env: Env) -> Option<Address> {
+        read_persistent(&env, &DataKey::CoverageHook)
     }
 
     /// The freshest report at `tier` that still counts.

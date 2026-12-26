@@ -93,6 +93,8 @@ enum DataKey {
     Whitelisted(Address),
     /// Stake locked on a reporter's behalf by one delegator.
     Delegation(Address, Address),
+    /// A permanent block on registering this address again.
+    Banned(Address),
 }
 
 #[contracttype]
@@ -143,6 +145,7 @@ pub enum RegistryError {
     SelfEndorsement = 25,
     InvalidInactivityPolicy = 26,
     NotWhitelisted = 27,
+    ReporterBanned = 28,
 }
 
 #[contractevent]
@@ -204,6 +207,13 @@ pub struct ReporterMetadataHashSet {
     #[topic]
     pub reporter: Address,
     pub metadata_hash: Option<BytesN<32>>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterBanned {
+    #[topic]
+    pub reporter: Address,
 }
 
 #[contractevent]
@@ -649,6 +659,19 @@ fn write_endorsements(env: &Env, applicant: &Address, endorsers: &Vec<Address>) 
 
 /// Remove a reporter's registration, metadata and stake, emitting the same
 /// events `revoke` does. Caller is responsible for the admin auth check.
+/// Whether `reporter` is on the permanent ban list. Reading an existing entry
+/// extends its TTL like `get_reporter`.
+fn banned(env: &Env, reporter: &Address) -> bool {
+    let key = DataKey::Banned(reporter.clone());
+    let banned = env.storage().persistent().get::<_, bool>(&key);
+    if banned.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    banned.unwrap_or(false)
+}
+
 fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
@@ -849,6 +872,11 @@ fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
         && !is_whitelisted_inner(env, reporter)
     {
         panic_with_error!(env, RegistryError::NotWhitelisted);
+    }
+    // A ban outranks the whitelist and applies to an existing entry too: a
+    // banned address must not keep a registration by being updated.
+    if banned(env, reporter) {
+        panic_with_error!(env, RegistryError::ReporterBanned);
     }
     let added_at = env
         .storage()
@@ -1237,6 +1265,37 @@ impl ReporterRegistry {
         admin(&env).require_auth();
         require_registered(&env, &reporter);
         deregister_one(&env, reporter);
+    }
+
+    /// Permanently block `reporter` from registering again. Admin-gated and
+    /// idempotent. A registered address is removed first, exactly as `revoke`
+    /// would. There is no unban: the entry can only be read back with
+    /// `is_banned`.
+    ///
+    /// # Events
+    /// * [`ReporterRevoked`] when the address was registered, then
+    ///   [`ReporterBanned`]
+    pub fn ban_reporter(env: Env, reporter: Address) {
+        admin(&env).require_auth();
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Reporter(reporter.clone()))
+        {
+            deregister_one(&env, reporter.clone());
+        }
+        let key = DataKey::Banned(reporter.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        bump_instance(&env);
+        ReporterBanned { reporter }.publish(&env);
+    }
+
+    /// Whether `reporter` is on the permanent ban list.
+    pub fn is_banned(env: Env, reporter: Address) -> bool {
+        banned(&env, &reporter)
     }
 
     /// Move a reporter's registration, and every piece of state keyed to it,
