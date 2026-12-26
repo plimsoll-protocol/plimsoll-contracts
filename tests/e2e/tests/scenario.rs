@@ -29,6 +29,7 @@ mod ledger {
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/coverage_ledger.wasm");
 }
 
+#[allow(clippy::too_many_arguments)]
 mod vault {
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/covered_vault.wasm");
 }
@@ -96,16 +97,18 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     let token = TokenClient::new(&env, &sac);
 
     let vault_admin = Address::generate(&env);
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         vault::WASM,
         (
-            admin.clone(),
+            vault_admin.clone(),
             ledger_id.clone(),
             sac.clone(),
             MIN_BPS,
             MAX_AGE,
             vault::Tier::IssuerSigned,
-            vault_admin.clone(),
+            approver,
+            50 * UNIT,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
@@ -149,12 +152,12 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
         ledger.try_post_supply(&poster, &sac, &(1_000 * UNIT), &SEQ0, &hash(&env, 1)),
         Err(Ok(contract_error(LEDGER_ASSET_NOT_LISTED)))
     );
-    let record = ledger.list_asset(&sac);
+    let record = ledger.list_asset(&sac, &None);
     assert_eq!(record.sac, sac);
     assert_eq!(record.issuer, issuer);
     assert_eq!(record.listed_at, T0);
     assert_eq!(
-        ledger.try_list_asset(&sac),
+        ledger.try_list_asset(&sac, &None),
         Err(Ok(contract_error(LEDGER_ALREADY_LISTED)))
     );
     // Before any figures exist the vault is closed.
@@ -210,16 +213,10 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     assert_eq!(coverage.reserves, 1_020 * UNIT);
     assert_eq!(coverage.tier, ledger::Tier::IssuerSigned);
     assert_eq!(coverage.report_as_of, T0);
-    assert_eq!(
-        ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned),
-        ledger::CoverageStatus::Covered
-    );
+    assert!(ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned));
     // The vault's policy demands no more than the issuer tier, so an auditor
     // requirement is a different question with a different answer.
-    assert_eq!(
-        ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::AuditorSigned),
-        ledger::CoverageStatus::Uncovered
-    );
+    assert!(!ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::AuditorSigned));
 
     // ---- 4. deposit -------------------------------------------------------
     let user = Address::generate(&env);
@@ -251,10 +248,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     assert_eq!(coverage.bps, 10_200);
     assert_eq!(coverage.supply_timestamp, now);
     assert_eq!(now - coverage.report_as_of, MAX_AGE + 1);
-    assert_eq!(
-        ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned),
-        ledger::CoverageStatus::Uncovered
-    );
+    assert!(!ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned));
     assert!(!vault.can_deposit());
 
     // ---- 6. deposit refused -----------------------------------------------
@@ -312,14 +306,19 @@ fn upgrade_preserves_all_existing_storage_values() {
     let sac = handle.address();
     let issuer = handle.issuer().address();
 
+    let vault_admin = Address::generate(&env);
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         vault::WASM,
         (
+            vault_admin,
             ledger_id.clone(),
             sac.clone(),
             MIN_BPS,
             MAX_AGE,
             vault::Tier::IssuerSigned,
+            approver,
+            50 * UNIT,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
@@ -344,7 +343,7 @@ fn upgrade_preserves_all_existing_storage_values() {
         &String::from_str(&env, "volunteer"),
     );
 
-    let asset_record = ledger.list_asset(&sac);
+    let asset_record = ledger.list_asset(&sac, &None);
     ledger.post_supply(&poster, &sac, &(1_000 * UNIT), &SEQ0, &hash(&env, 1));
     ledger.post_reserve(
         &issuer,
