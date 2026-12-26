@@ -202,6 +202,36 @@ Raised by `enable_native_supply`, which opts an asset in to reading supply
 from a SEP-41 token's `total_supply()` instead of the posted snapshot. The
 snapshot is kept and is used again if the token call fails.
 
+### `supply_feed_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `supply_feed_set` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `feed_key` | `String` (1-256 visible ASCII bytes) |
+
+Raised by `set_supply_feed`. The key is an off-chain reference to an external
+Horizon supply feed; the contract stores the anchor and never fetches it.
+
+### `supply_feed_cleared`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `supply_feed_cleared` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+
+No data map. Raised by `clear_supply_feed`, including when no anchor was set.
+
+### `report_rate_limit_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_rate_limit_set` | `Symbol` |
+| data | `rate_limit_seconds` | `u64` |
+
+Raised by `set_report_rate_limit` with the minimum interval between reserve
+posts by one reporter for one asset. `0` disables the limit.
+
 ### `upgrade_proposed`
 
 | | Name | Type |
@@ -431,6 +461,56 @@ Raised by `dispute_report` whenever a watcher records a new dispute against
 
 Raised by `dispute_report` immediately after `report_disputed` when
 `dispute_count` reaches `dispute_quorum`.
+
+### `inactivity_policy_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `inactivity_policy_set` | `Symbol` |
+| data | `threshold_secs` | `u64` |
+| data | `warning_secs` | `u64` |
+
+Raised by `set_inactivity_policy` when the admin changes the inactivity
+threshold or warning lead time. A threshold of `0` disables tracking.
+
+### `reporter_inactivity_warning`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_inactivity_warning` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `last_active_at` | `u64` |
+| data | `suspend_at` | `u64` |
+
+Raised once by `check_reporter_inactivity` when a reporter enters the warning
+window before automatic suspension. `suspend_at = last_active_at +
+threshold_secs`. Monitors should treat this as a request to contact the
+reporter; repeated checks in the same idle period do not repeat the event.
+
+### `reporter_inactivity_suspended`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_inactivity_suspended` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `last_active_at` | `u64` |
+| data | `suspended_at` | `u64` |
+
+Raised once by `check_reporter_inactivity` when idle time reaches the
+configured threshold. From then on `is_reporter_active` is `false`, so
+`role_of` returns `None` and the reporter cannot post. Recording activity or
+renewing the expiry lifts the suspension.
+
+### `reporter_activity_recorded`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_activity_recorded` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `last_active_at` | `u64` |
+
+Raised by `record_reporter_activity`, which refreshes the inactivity clock and
+clears any warning or suspension from the previous idle period.
 
 ### `admin_transferred`
 

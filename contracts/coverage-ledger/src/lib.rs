@@ -51,6 +51,13 @@ pub const MAX_RECENT_REPORTS: u32 = 50;
 /// storage reads a single call can make.
 pub const ALIAS_MAX_DEPTH: u32 = 15;
 
+/// Longest external Horizon supply feed key accepted by `set_supply_feed`.
+pub const MAX_SUPPLY_FEED_KEY_LEN: u32 = 256;
+
+/// Default minimum seconds between reserve posts by one reporter for one
+/// asset. Zero disables the rate limit.
+pub const DEFAULT_REPORT_RATE_LIMIT_SECS: u64 = 0;
+
 /// Default number of ledgers a disputed report is frozen before it is
 /// considered delisted. One day at 5-second close time.
 pub const DEFAULT_DISPUTE_HOLD_LEDGERS: u32 = DAY_IN_LEDGERS;
@@ -72,7 +79,7 @@ pub struct DisputeRecord {
 }
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Coverage Ledger");
@@ -123,6 +130,12 @@ enum DataKey {
     /// Shortest `doc_uri` `post_reserve` accepts. Absent means
     /// `DEFAULT_MIN_DOC_URI_LEN`.
     MinDocUriLen,
+    /// External Horizon supply feed key anchored to an asset. Absent when none.
+    SupplyFeed(Address),
+    /// Timestamp of the last successful reserve post by `(reporter, sac)`.
+    LastReportAt(Address, Address),
+    /// Minimum seconds between reserve posts by one reporter for one asset.
+    ReportRateLimit,
 }
 
 #[contracterror]
@@ -157,6 +170,8 @@ pub enum LedgerError {
     InvalidHash = 26,
     AliasCycle = 27,
     AliasMaxDepthExceeded = 28,
+    InvalidFeedKey = 29,
+    RateLimited = 30,
 }
 
 #[contractevent]
@@ -308,6 +323,27 @@ pub struct AssetAliased {
     pub old: Address,
     #[topic]
     pub new: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SupplyFeedSet {
+    #[topic]
+    pub sac: Address,
+    pub feed_key: String,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SupplyFeedCleared {
+    #[topic]
+    pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportRateLimitSet {
+    pub rate_limit_seconds: u64,
 }
 
 #[contract]
@@ -686,6 +722,43 @@ fn configured_min_doc_uri_len(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_MIN_DOC_URI_LEN)
 }
 
+/// A supply feed key is an untrusted external reference. It must be 1 to 256
+/// bytes of non-space ASCII graphics, so it can be carried in a URL path or a
+/// log line without escaping.
+fn valid_feed_key(key: &String) -> bool {
+    let len = key.len();
+    if len == 0 || len > MAX_SUPPLY_FEED_KEY_LEN {
+        return false;
+    }
+    let mut buf = [0u8; MAX_SUPPLY_FEED_KEY_LEN as usize];
+    key.copy_into_slice(&mut buf[..len as usize]);
+    buf[..len as usize].iter().all(|b| b.is_ascii_graphic())
+}
+
+/// Minimum seconds between reserve posts by one reporter for one asset. Zero
+/// disables the limit, which is the default on an upgraded deployment.
+fn report_rate_limit_seconds(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReportRateLimit)
+        .unwrap_or(DEFAULT_REPORT_RATE_LIMIT_SECS)
+}
+
+/// Whether `reporter` posted a reserve report for `sac` less than the
+/// configured interval ago. The boundary is inclusive: a post exactly
+/// `rate_limit_seconds` after the previous one is allowed.
+fn is_rate_limited(env: &Env, reporter: &Address, sac: &Address, peek_only: bool) -> bool {
+    let limit = report_rate_limit_seconds(env);
+    if limit == 0 {
+        return false;
+    }
+    let key = DataKey::LastReportAt(reporter.clone(), sac.clone());
+    match read_or_peek::<u64>(env, &key, peek_only) {
+        Some(last) => env.ledger().timestamp() < last.saturating_add(limit),
+        None => false,
+    }
+}
+
 /// Whether a stored report still counts: its reporter must still be entitled
 /// to its tier. An issuer-signed report counts while its reporter is the
 /// issuer, which the asset record fixes, or the current delegate. A revoked
@@ -939,6 +1012,9 @@ fn check_figure_and_tier(
             return Err(LedgerError::StaleReport);
         }
     }
+    if is_rate_limited(env, reporter, sac, false) {
+        return Err(LedgerError::RateLimited);
+    }
     Ok(tier)
 }
 
@@ -1172,6 +1248,9 @@ impl CoverageLedger {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Alias(sac.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::SupplyFeed(sac.clone()));
             for tier in Tier::ALL_DESC {
                 env.storage()
                     .persistent()
@@ -1186,7 +1265,11 @@ impl CoverageLedger {
                         env.storage().persistent().remove(&DataKey::ReportBy(
                             sac.clone(),
                             tier,
+                            reporter.clone(),
+                        ));
+                        env.storage().persistent().remove(&DataKey::LastReportAt(
                             reporter,
+                            sac.clone(),
                         ));
                     }
                     env.storage().persistent().remove(&reporters_key);
@@ -1324,6 +1407,7 @@ impl CoverageLedger {
     /// * [`LedgerError::FutureTimestamp`] when `as_of` is ahead of the current ledger timestamp
     /// * [`LedgerError::ImplausibleAmount`] when the reserve-to-supply ratio is outside the plausible range
     /// * [`LedgerError::StaleReport`] when `as_of` is not strictly after this reporter's previous `as_of`
+    /// * [`LedgerError::RateLimited`] when this reporter posted for this asset less than `report_rate_limit()` seconds ago
     /// * [`LedgerError::TooManyReporters`] when the tier is full and no revoked slots can be reclaimed
     ///
     /// # Events
@@ -1392,6 +1476,13 @@ impl CoverageLedger {
             protocol_version: PROTOCOL_VERSION,
         };
         write_persistent(&env, &key, &report);
+        if report_rate_limit_seconds(&env) > 0 {
+            write_persistent(
+                &env,
+                &DataKey::LastReportAt(reporter.clone(), sac.clone()),
+                &now,
+            );
+        }
         push_recent_report(
             &env,
             RecentReport {
@@ -1445,6 +1536,9 @@ impl CoverageLedger {
                 _ => return Err(LedgerError::NotReporter),
             }
         };
+        if is_rate_limited(&env, &reporter, &asset, true) {
+            return Err(LedgerError::RateLimited);
+        }
         // A legacy entry only exists while the tier's index is empty, so it
         // can never fill the tier; only the index needs counting.
         let index: Vec<Address> = env
@@ -2051,6 +2145,56 @@ impl CoverageLedger {
     /// The opted-in token, or `None` when the asset reads the snapshot.
     pub fn native_supply_token(env: Env, sac: Address) -> Option<Address> {
         native_token(&env, &sac)
+    }
+
+    /// Link `sac` to an external Horizon supply feed key. The chain stores
+    /// only this anchor; it never fetches the feed, and the posted or native
+    /// supply figure remains the only on-chain supply input. Admin-gated and
+    /// requires `sac` to be listed. A later call replaces the key.
+    pub fn set_supply_feed(env: Env, sac: Address, feed_key: String) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &sac);
+        if !valid_feed_key(&feed_key) {
+            panic_with_error!(&env, LedgerError::InvalidFeedKey);
+        }
+        write_persistent(&env, &DataKey::SupplyFeed(sac.clone()), &feed_key);
+        bump_instance(&env);
+        SupplyFeedSet { sac, feed_key }.publish(&env);
+    }
+
+    /// Remove the external supply feed anchor for `sac`. Idempotent.
+    pub fn clear_supply_feed(env: Env, sac: Address) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &sac);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::SupplyFeed(sac.clone()));
+        bump_instance(&env);
+        SupplyFeedCleared { sac }.publish(&env);
+    }
+
+    /// The external Horizon supply feed key anchored to `sac`, if any.
+    pub fn get_supply_feed(env: Env, sac: Address) -> Option<String> {
+        read_persistent(&env, &DataKey::SupplyFeed(sac))
+    }
+
+    /// Set the minimum number of seconds a reporter must wait between
+    /// `post_reserve` calls for the same asset. The limit applies to every
+    /// `(reporter, asset)` pair, so one asset or reporter does not block
+    /// another. `0` disables the limit.
+    pub fn set_report_rate_limit(env: Env, rate_limit_seconds: u64) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReportRateLimit, &rate_limit_seconds);
+        bump_instance(&env);
+        ReportRateLimitSet { rate_limit_seconds }.publish(&env);
+    }
+
+    /// The configured minimum interval in seconds between reserve posts by
+    /// one reporter for one asset. `0` means no limit.
+    pub fn report_rate_limit(env: Env) -> u64 {
+        report_rate_limit_seconds(&env)
     }
 
     /// The min(n, 50) most recently posted reports across all listed assets,

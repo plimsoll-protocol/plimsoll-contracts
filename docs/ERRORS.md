@@ -137,6 +137,9 @@ entries today: every code below is covered.
 | 26 | | [`InvalidHash`](#26-invalidhash) | |
 | 27 | | [`AliasCycle`](#27-aliascycle) | |
 | 28 | | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) | |
+| 29 | | [`InvalidFeedKey`](#29-invalidfeedkey) | |
+| 30 | | [`RateLimited`](#30-ratelimited) | |
+| 19 | [`InvalidInactivityPolicy`](#19-invalidinactivitypolicy) | | |
 
 ## RegistryError
 
@@ -272,6 +275,16 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
+### 19 `InvalidInactivityPolicy`
+
+- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
+- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
+  window would start before the reporter could ever be active. A threshold of
+  `0` disables inactivity tracking and requires `warning_secs = 0`.
+- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
+  policy, or a warning lead time shorter than or equal to the suspension
+  threshold.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -282,7 +295,9 @@ when several apply the caller sees the first:
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
 | `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `set_supply_feed` | auth, `AssetNotListed`, `InvalidFeedKey` |
+| `clear_supply_feed` | auth, `AssetNotListed` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
@@ -536,6 +551,27 @@ when several apply the caller sees the first:
   ceiling that bounds how many storage reads one coverage query may make.
 - **Remedy:** Collapse the chain by pointing the early aliases straight at the
   canonical asset.
+
+### 29 `InvalidFeedKey`
+
+- **Raised by:** `set_supply_feed(sac, feed_key)`.
+- **Cause:** `feed_key` is empty, longer than 256 bytes, or contains a byte
+  outside visible non-space ASCII (for example a space or a newline).
+- **Remedy:** Pass the external Horizon supply feed key as 1 to 256 bytes of
+  printable ASCII with no whitespace, or call `clear_supply_feed(sac)` to
+  remove an anchor. The key is only a reference; the ledger never fetches it.
+
+### 30 `RateLimited`
+
+- **Raised by:** `post_reserve`, `can_post_reserve`, `can_post_report`.
+- **Cause:** The ledger has a positive `report_rate_limit()` and this reporter
+  already posted a reserve report for this asset less than that many seconds
+  ago. The limit is per `(reporter, asset)` pair; another reporter or another
+  asset is not blocked.
+- **Remedy:** Wait until `last_post_timestamp + report_rate_limit()` seconds
+  have passed for this reporter and asset, then post again. A post exactly at
+  the boundary is accepted. The admin can lower or disable the limit with
+  `set_report_rate_limit` (`0` disables it).
 
 ## VaultError
 

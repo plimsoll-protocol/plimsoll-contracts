@@ -325,6 +325,18 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger.set_supply_feed(
+        &f.sac,
+        &soroban_sdk::String::from_str(&f.env, "horizon:USD:GABC"),
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.clear_supply_feed(&f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.set_report_rate_limit(&60);
+    events.extend(take(&f.env, &f.ledger_id));
+
     // The registry address stands in as the token: enabling does not call it,
     // and the event only records the opt-in.
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
@@ -370,6 +382,9 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_delisted",
         "supply_posted",
         "reserve_posted",
+        "supply_feed_set",
+        "supply_feed_cleared",
+        "report_rate_limit_set",
         "native_supply_enabled",
         "paused",
         "unpaused",

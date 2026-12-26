@@ -721,6 +721,21 @@ fn accept_admin_without_proposal_fails() {
 }
 
 #[test]
+fn accept_admin_fails_when_proposed_admin_has_no_account() {
+    let f = setup();
+    // A freshly generated address has no account and cannot authorise.
+    let proposed = Address::generate(&f.env);
+    f.vault.propose_admin(&proposed);
+    assert_eq!(f.vault.pending_admin(), Some(proposed.clone()));
+
+    f.env.mock_auths(&[]);
+    let res = f.vault.try_accept_admin();
+    assert!(res.is_err());
+    assert_eq!(f.vault.admin(), f.admin);
+    assert_eq!(f.vault.pending_admin(), Some(proposed));
+}
+
+#[test]
 #[should_panic]
 fn constructor_rejects_a_negative_large_withdrawal_threshold() {
     // The constructor raises this error before any state write when the

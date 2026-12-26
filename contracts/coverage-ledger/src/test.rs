@@ -3214,7 +3214,7 @@ fn a_former_delegates_slot_is_reclaimed_when_the_tier_is_full() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.ledger.version(), VERSION);
-    assert_eq!(f.ledger.version(), 2);
+    assert_eq!(f.ledger.version(), 3);
 }
 
 #[test]
@@ -5083,5 +5083,240 @@ fn non_zero_hashes_with_single_set_byte_are_accepted() {
             .unwrap()
             .doc_hash,
         non_zero
+    );
+}
+
+// ---- supply feed anchor (#281) --------------------------------------------
+
+#[test]
+fn set_supply_feed_links_an_asset_and_emits_event() {
+    let f = listed();
+    let feed_key = String::from_str(&f.env, "horizon:USD:GABC");
+    f.ledger.set_supply_feed(&f.sac, &feed_key);
+
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "supply_feed_set")
+    );
+    assert_eq!(
+        Address::try_from_val(&f.env, &topics.get(1).unwrap()).unwrap(),
+        f.sac
+    );
+    assert_eq!(
+        String::try_from_val(
+            &f.env,
+            &data
+                .get(Symbol::new(&f.env, "feed_key"))
+                .expect("feed_key field")
+        )
+        .unwrap(),
+        feed_key.clone()
+    );
+    assert_eq!(f.ledger.get_supply_feed(&f.sac), Some(feed_key));
+}
+
+#[test]
+fn set_supply_feed_replaces_the_previous_key() {
+    let f = listed();
+    let first = String::from_str(&f.env, "feed-v1");
+    let second = String::from_str(&f.env, "feed-v2");
+    f.ledger.set_supply_feed(&f.sac, &first);
+    f.ledger.set_supply_feed(&f.sac, &second);
+    assert_eq!(f.ledger.get_supply_feed(&f.sac), Some(second));
+}
+
+#[test]
+fn set_supply_feed_rejects_an_unlisted_asset() {
+    let f = setup();
+    let res = f
+        .ledger
+        .try_set_supply_feed(&f.sac, &String::from_str(&f.env, "feed-key"));
+    assert_eq!(res, Err(Ok(LedgerError::AssetNotListed.into())));
+    assert_eq!(f.ledger.get_supply_feed(&f.sac), None);
+}
+
+#[test]
+fn set_supply_feed_rejects_invalid_keys() {
+    let f = listed();
+    let long = String::from_bytes(&f.env, &[b'x'; 257]);
+    let control = String::from_bytes(&f.env, &[b'a', b'\n', b'b']);
+    for key in [
+        String::from_str(&f.env, ""),
+        long,
+        String::from_str(&f.env, "bad key"),
+        control,
+    ] {
+        assert_eq!(
+            f.ledger.try_set_supply_feed(&f.sac, &key),
+            Err(Ok(LedgerError::InvalidFeedKey.into()))
+        );
+        assert_eq!(f.ledger.get_supply_feed(&f.sac), None);
+    }
+}
+
+#[test]
+fn set_supply_feed_requires_admin_auth() {
+    let f = listed();
+    f.env.mock_auths(&[]);
+    let res = f
+        .ledger
+        .try_set_supply_feed(&f.sac, &String::from_str(&f.env, "feed-key"));
+    assert!(res.is_err());
+    assert_eq!(f.ledger.get_supply_feed(&f.sac), None);
+}
+
+#[test]
+fn clear_supply_feed_removes_the_anchor_and_emits_event() {
+    let f = listed();
+    f.ledger
+        .set_supply_feed(&f.sac, &String::from_str(&f.env, "feed-key"));
+    f.ledger.clear_supply_feed(&f.sac);
+
+    let (topics, _) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "supply_feed_cleared")
+    );
+    assert_eq!(
+        Address::try_from_val(&f.env, &topics.get(1).unwrap()).unwrap(),
+        f.sac
+    );
+    assert_eq!(f.ledger.get_supply_feed(&f.sac), None);
+}
+
+// ---- report rate limit (#308) --------------------------------------------
+
+#[test]
+fn report_rate_limit_defaults_to_disabled() {
+    let f = listed();
+    assert_eq!(f.ledger.report_rate_limit(), 0);
+    post(&f, &f.auditor, UNIT, T0 - 100);
+    post(&f, &f.auditor, UNIT, T0 - 10);
+    assert_eq!(f.ledger.get_reports(&f.sac).len(), 1);
+}
+
+#[test]
+fn set_report_rate_limit_stores_the_interval_and_emits_event() {
+    let f = listed();
+    f.ledger.set_report_rate_limit(&3_600);
+
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "report_rate_limit_set")
+    );
+    assert_eq!(
+        u64::try_from_val(
+            &f.env,
+            &data
+                .get(Symbol::new(&f.env, "rate_limit_seconds"))
+                .expect("rate_limit_seconds field")
+        )
+        .unwrap(),
+        3_600
+    );
+    assert_eq!(f.ledger.report_rate_limit(), 3_600);
+}
+
+#[test]
+fn set_report_rate_limit_requires_admin_auth() {
+    let f = listed();
+    f.env.mock_auths(&[]);
+    let res = f.ledger.try_set_report_rate_limit(&600);
+    assert!(res.is_err());
+    assert_eq!(f.ledger.report_rate_limit(), 0);
+}
+
+#[test]
+fn post_reserve_enforces_the_rate_limit_per_reporter_and_asset() {
+    let f = listed();
+    f.ledger.set_report_rate_limit(&600);
+    post(&f, &f.auditor, UNIT, T0 - 10);
+
+    // Same reporter and asset before the window closes is refused.
+    f.env.ledger().set_timestamp(T0 + 1);
+    let res = f.ledger.try_post_reserve(
+        &f.auditor,
+        &f.sac,
+        &UNIT,
+        &(T0 + 1),
+        &hash(&f.env, 4),
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::RateLimited.into())));
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::AuditorSigned)
+            .unwrap()
+            .as_of,
+        T0 - 10
+    );
+
+    // Another reporter on the same asset is not limited.
+    f.ledger.post_reserve(
+        &f.transcriber,
+        &f.sac,
+        &UNIT,
+        &(T0 + 1),
+        &hash(&f.env, 7),
+        &uri(&f.env),
+    );
+
+    // The same reporter on another asset is not limited.
+    let other = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    f.ledger.list_asset(&other, &None);
+    f.ledger.post_reserve(
+        &f.auditor,
+        &other,
+        &UNIT,
+        &(T0 + 1),
+        &hash(&f.env, 8),
+        &uri(&f.env),
+    );
+
+    // Exactly `rate_limit_seconds` after the last post for this asset is allowed.
+    f.env.ledger().set_timestamp(T0 + 600);
+    post(&f, &f.auditor, UNIT, T0 + 600);
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::AuditorSigned)
+            .unwrap()
+            .as_of,
+        T0 + 600
+    );
+}
+
+#[test]
+fn preflights_report_the_rate_limit() {
+    let f = listed();
+    f.ledger.set_report_rate_limit(&600);
+    post(&f, &f.auditor, UNIT, T0 - 10);
+    f.env.ledger().set_timestamp(T0 + 1);
+
+    assert_eq!(can_post(&f, &f.auditor), Err(LedgerError::RateLimited));
+    assert_eq!(
+        preflight_report(&f, &f.auditor, &f.sac, UNIT, T0 + 1, &uri(&f.env)),
+        Err(LedgerError::RateLimited)
+    );
+}
+
+#[test]
+fn zero_report_rate_limit_disables_the_limit() {
+    let f = listed();
+    f.ledger.set_report_rate_limit(&3_600);
+    post(&f, &f.auditor, UNIT, T0 - 10);
+    f.ledger.set_report_rate_limit(&0);
+    f.env.ledger().set_timestamp(T0 + 1);
+    post(&f, &f.auditor, UNIT, T0 + 1);
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::AuditorSigned)
+            .unwrap()
+            .as_of,
+        T0 + 1
     );
 }
