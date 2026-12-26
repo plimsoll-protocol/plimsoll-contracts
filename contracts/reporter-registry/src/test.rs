@@ -1341,7 +1341,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
 fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 #[test]

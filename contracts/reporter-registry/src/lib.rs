@@ -27,7 +27,7 @@ pub const DISPUTE_HOLDING_PERIOD_SECS: u64 = 86_400;
 const MAX_TAGS: u32 = 5;
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Reporter Registry");
@@ -1123,7 +1123,14 @@ impl ReporterRegistry {
         name
     }
 
+    /// Returns the reporter's role only while the reporter is still active.
+    /// A trial reporter whose approval has expired (see `set_expiry` /
+    /// `is_reporter_active`) no longer holds a role, so it cannot post
+    /// supply snapshots or reserve reports and its figures stop counting.
     pub fn role_of(env: Env, reporter: Address) -> Option<Role> {
+        if !Self::is_reporter_active(env.clone(), reporter.clone()) {
+            return None;
+        }
         Self::get_reporter(env, reporter).map(|info| info.role)
     }
 

@@ -475,10 +475,17 @@ Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 ### Reporter expiry (issue #92)
 
 An admin may set a Unix-timestamp expiry on any registered reporter with
-`set_expiry`. The view `is_reporter_active` returns `false` once
+`set_expiry`, granting a time-limited (trial) approval. The view
+`is_reporter_active` returns `false` once
 `env.ledger().timestamp() >= expires_at`; the comparison is always against the
 **ledger timestamp** (`u64`, Unix seconds), never against the ledger sequence
 number (`u32`). A reporter with no expiry entry is permanently active.
+
+While a reporter is inactive, `role_of` returns `None`, so the reporter cannot
+post supply snapshots or reserve reports and its reserve figures stop counting
+in `coverage`, exactly as if it had been revoked. The underlying `Reporter`
+entry is retained, so renewal via `set_expiry` restores the role without
+re-registration, and `get_reporter` keeps returning the record.
 
 | Key | Storage | Value |
 | --- | --- | --- |
