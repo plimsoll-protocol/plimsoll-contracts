@@ -5,11 +5,7 @@ use coverage_ledger::{CoverageLedger, CoverageLedgerClient as LedgerClient, Ledg
 use plimsoll_types::Role;
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
-    token::{StellarAssetClient, TokenClient},
-    Address, BytesN, Env, IntoVal, String,
-
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     xdr::{ContractEvent, ContractEventBody},
     Address, BytesN, Env, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
@@ -25,13 +21,11 @@ struct Fixture {
     vault: CoveredVaultClient<'static>,
     ledger: LedgerClient<'static>,
     token: TokenClient<'static>,
-    admin: Address,
     sac: Address,
     issuer: Address,
     poster: Address,
     user: Address,
     approver: Address,
-    vault_admin: Address,
 }
 
 fn setup() -> Fixture {
@@ -65,15 +59,6 @@ fn setup() -> Fixture {
     let vault_id = env.register(
         CoveredVault,
         (
-    let vault_admin = Address::generate(&env);
-    let vault_id = env.register(
-        CoveredVault,
-        (
-            admin.clone(),
-    let vault_admin = Address::generate(&env);
-    let vault_id = env.register(
-        CoveredVault,
-        (
             admin.clone(),
             ledger_id,
             sac.clone(),
@@ -82,10 +67,6 @@ fn setup() -> Fixture {
             Tier::IssuerSigned,
             approver.clone(),
             50 * UNIT,
-            admin.clone(),
-            vault_admin.clone(),
-            admin.clone(),
-            vault_admin.clone(),
         ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
@@ -100,13 +81,11 @@ fn setup() -> Fixture {
         vault,
         ledger,
         token,
-        admin,
         sac,
         issuer,
         poster,
         user,
         approver,
-        vault_admin,
     }
 }
 
@@ -391,18 +370,18 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
         .address();
     let admin = Address::generate(&env);
     let ledger = env.register(FlakyLedger, ());
-    let vault_admin = Address::generate(&env);
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         CoveredVault,
         (
             admin,
-            Address::generate(&env),
             ledger,
             sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            vault_admin,
+            approver,
+            50 * UNIT,
         ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
@@ -583,6 +562,8 @@ fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
     assert_eq!(f.vault.version(), 1);
+}
+
 // ---- simulate_coverage ----------------------------------------------------
 
 #[test]
@@ -631,7 +612,7 @@ fn simulate_coverage_without_supply_returns_max() {
 #[test]
 fn admin_round_trips() {
     let f = setup();
-    assert_eq!(f.vault.admin(), f.vault_admin);
+    assert_eq!(f.vault.admin(), f.admin);
 }
 
 #[test]
@@ -640,11 +621,11 @@ fn update_thresholds_changes_config() {
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
     // Raise min_bps above 100% → vault closes.
     f.vault
-        .update_thresholds(&f.vault_admin, &10_001u32, &DAY, &Tier::IssuerSigned);
+        .update_thresholds(&10_001u32, &DAY, &Tier::IssuerSigned);
     assert!(!f.vault.can_deposit());
     // Restore to 100% → vault opens again.
     f.vault
-        .update_thresholds(&f.vault_admin, &10_000u32, &DAY, &Tier::IssuerSigned);
+        .update_thresholds(&10_000u32, &DAY, &Tier::IssuerSigned);
     assert!(f.vault.can_deposit());
     let cfg = f.vault.config();
     assert_eq!(cfg.min_bps, 10_000);
@@ -656,7 +637,7 @@ fn update_thresholds_changes_config() {
 fn update_thresholds_emits_event() {
     let f = setup();
     f.vault
-        .update_thresholds(&f.vault_admin, &9_000u32, &(2 * DAY), &Tier::Transcribed);
+        .update_thresholds(&9_000u32, &(2 * DAY), &Tier::Transcribed);
     let cfg = f.vault.config();
     assert_eq!(cfg.min_bps, 9_000);
     assert_eq!(cfg.max_age, 2 * DAY);
@@ -671,8 +652,10 @@ fn update_thresholds_tightens_deposit_gate() {
     assert!(f.vault.can_deposit());
     // Require AuditorSigned — no such report exists.
     f.vault
-        .update_thresholds(&f.vault_admin, &10_000u32, &DAY, &Tier::AuditorSigned);
+        .update_thresholds(&10_000u32, &DAY, &Tier::AuditorSigned);
     assert!(!f.vault.can_deposit());
+}
+
 #[test]
 fn deposit_propagates_a_paused_ledger() {
     let f = setup();
@@ -684,7 +667,6 @@ fn deposit_propagates_a_paused_ledger() {
     assert_eq!(
         f.vault.try_deposit(&f.user, &UNIT),
         Err(Ok(LedgerError::Paused.into()))
-    );}
     );
 }
 
@@ -736,6 +718,9 @@ fn accept_admin_without_proposal_fails() {
     let f = setup();
     let res = f.vault.try_accept_admin();
     assert_eq!(res, Err(Ok(VaultError::NoPendingAdmin.into())));
+}
+
+#[test]
 fn propose_and_accept_vault_admin_transfers_the_role() {
     let f = setup();
     let new_admin = Address::generate(&f.env);
@@ -793,52 +778,161 @@ fn accept_vault_admin_without_a_pending_proposal_fails() {
     );
 }
 
+// ---- emergency withdrawal override (#248) ---------------------------------
+
 #[test]
-fn propose_and_accept_admin_transfers_role_and_emits_events() {
+fn emergency_withdrawal_is_scheduled_with_a_48_hour_lock() {
     let f = setup();
-    assert_eq!(f.vault.admin(), f.admin);
-    assert_eq!(f.vault.pending_admin(), None);
-
-    let next_admin = Address::generate(&f.env);
-    f.vault.propose_admin(&next_admin);
-    assert_eq!(f.env.auths()[0].0, f.admin);
-
-    let events = f.env.events().all().filter_by_contract(&f.vault.address);
-    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
-    let expected_topics: Vec<Val> = (
-        Symbol::new(&f.env, "vault_admin_proposed"),
-        next_admin.clone(),
-    )
-        .into_val(&f.env);
-    assert_eq!(topics, expected_topics);
-    assert!(Map::<Symbol, Val>::try_from_val(&f.env, &data)
-        .unwrap()
-        .is_empty());
-    assert_eq!(f.vault.pending_admin(), Some(next_admin.clone()));
-    assert_eq!(f.vault.admin(), f.admin);
-
-    f.vault.accept_admin();
-    assert_eq!(f.env.auths()[0].0, next_admin);
-
-    let events = f.env.events().all().filter_by_contract(&f.vault.address);
-    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
-    let expected_topics: Vec<Val> = (
-        Symbol::new(&f.env, "vault_admin_transferred"),
-        f.admin.clone(),
-        next_admin.clone(),
-    )
-        .into_val(&f.env);
-    assert_eq!(topics, expected_topics);
-    assert!(Map::<Symbol, Val>::try_from_val(&f.env, &data)
-        .unwrap()
-        .is_empty());
-    assert_eq!(f.vault.admin(), next_admin);
-    assert_eq!(f.vault.pending_admin(), None);
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let unlock_at = f
+        .vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    assert_eq!(unlock_at, T0 + 48 * 3_600);
+    let pending = f.vault.pending_emergency_withdrawal().unwrap();
+    assert_eq!(pending.owner, f.user);
+    assert_eq!(pending.to, f.user);
+    assert_eq!(pending.amount, 40 * UNIT);
+    assert_eq!(pending.unlock_at, T0 + 48 * 3_600);
 }
 
 #[test]
-fn accept_admin_without_proposal_fails() {
+fn emergency_withdrawal_propose_requires_admin() {
     let f = setup();
-    let res = f.vault.try_accept_admin();
-    assert_eq!(res, Err(Ok(VaultError::NoPendingAdmin.into())));
+    f.env.mock_auths(&[]);
+    assert!(f
+        .vault
+        .try_propose_emergency_withdrawal(&f.user, &f.user, &UNIT)
+        .is_err());
+}
+
+#[test]
+fn emergency_withdrawal_rejects_invalid_amount_and_insufficient_balance() {
+    let f = setup();
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &0),
+        Err(Ok(VaultError::InvalidAmount.into()))
+    );
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &UNIT),
+        Err(Ok(VaultError::InsufficientBalance.into()))
+    );
+}
+
+#[test]
+fn emergency_withdrawal_rejects_a_second_pending_request() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(10 * UNIT));
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &(10 * UNIT)),
+        Err(Ok(VaultError::EmergencyWithdrawalPending.into()))
+    );
+}
+
+#[test]
+fn emergency_withdrawal_is_locked_for_48_hours() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::EmergencyLocked.into()))
+    );
+    f.env.ledger().set_timestamp(T0 + 48 * 3_600 - 1);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::EmergencyLocked.into()))
+    );
+}
+
+#[test]
+fn emergency_withdrawal_executes_after_the_lock() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    // Withdrawals above the threshold normally need the approver; the
+    // emergency override bypasses that after the lock.
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(60 * UNIT));
+    f.env.ledger().set_timestamp(T0 + 48 * 3_600);
+    let remaining = f.vault.execute_emergency_withdrawal();
+    assert_eq!(remaining, 40 * UNIT);
+    assert_eq!(f.vault.balance(&f.user), 40 * UNIT);
+    assert_eq!(f.token.balance(&f.user), 960 * UNIT);
+    assert_eq!(f.vault.pending_emergency_withdrawal(), None);
+}
+
+#[test]
+fn emergency_withdrawal_can_be_cancelled() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    f.env.mock_auths(&[]);
+    assert!(f.vault.try_cancel_emergency_withdrawal().is_err());
+    f.env.mock_all_auths();
+    f.vault.cancel_emergency_withdrawal();
+    assert_eq!(f.vault.pending_emergency_withdrawal(), None);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::NoEmergencyWithdrawal.into()))
+    );
+}
+
+#[test]
+fn emergency_withdrawal_execute_without_request_fails() {
+    let f = setup();
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::NoEmergencyWithdrawal.into()))
+    );
+}
+
+#[test]
+fn emergency_withdrawal_rechecks_balance_at_execution() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    // User spends part of the balance through the normal path before unlock.
+    f.vault.withdraw(&f.user, &(80 * UNIT));
+    f.env.ledger().set_timestamp(T0 + 48 * 3_600);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::InsufficientBalance.into()))
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn constructor_rejects_a_negative_withdrawal_threshold() {
+    assert_eq!(VaultError::InvalidThreshold as u32, 4);
+    let f = setup();
+    let admin = Address::generate(&f.env);
+    let ledger = Address::generate(&f.env);
+    let asset = Address::generate(&f.env);
+    let approver = Address::generate(&f.env);
+    f.env.register(
+        CoveredVault,
+        (
+            admin,
+            ledger,
+            asset,
+            10_000u32,
+            DAY,
+            Tier::IssuerSigned,
+            approver,
+            -1i128,
+        ),
+    );
 }
