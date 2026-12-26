@@ -3162,7 +3162,7 @@ fn a_former_delegates_slot_is_reclaimed_when_the_tier_is_full() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.ledger.version(), VERSION);
-    assert_eq!(f.ledger.version(), 1);
+    assert_eq!(f.ledger.version(), 2);
 }
 
 #[test]
@@ -4775,4 +4775,171 @@ fn setting_the_minimum_requires_admin_auth() {
     f.env.mock_auths(&[]);
     assert!(f.ledger.try_set_min_doc_uri_len(&5).is_err());
     assert_eq!(f.ledger.min_doc_uri_len(), 10);
+}
+
+// ---- delta reporting (#297) ----------------------------------------------
+
+#[test]
+fn delta_updates_the_reporters_figure() {
+    let f = listed();
+    f.ledger
+        .post_supply(&f.poster, &f.sac, &(1_000 * UNIT), &1_000, &hash(&f.env, 1));
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(900 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    f.env.ledger().set_timestamp(T0 + 120);
+    let tier = f.ledger.post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &(50 * UNIT),
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(tier, Tier::IssuerSigned);
+    let report = f.ledger.get_report(&f.sac, &Tier::IssuerSigned).unwrap();
+    assert_eq!(report.amount, 950 * UNIT);
+    assert_eq!(report.as_of, T0 + 60);
+    assert_eq!(report.doc_hash, hash(&f.env, 3));
+
+    // A negative delta restates downwards the same way.
+    f.ledger.post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &(-950 * UNIT),
+        &(T0 + 120),
+        &hash(&f.env, 4),
+        &uri(&f.env),
+    );
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::IssuerSigned)
+            .unwrap()
+            .amount,
+        0
+    );
+}
+
+#[test]
+fn delta_without_a_previous_report_fails() {
+    let f = listed();
+    let res = f.ledger.try_post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &UNIT,
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::NoPreviousReport.into())));
+}
+
+#[test]
+fn delta_zero_and_below_zero_fail() {
+    let f = listed();
+    f.ledger.post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(10 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    let zero = f.ledger.try_post_reserve_delta(
+        &f.auditor,
+        &f.sac,
+        &0,
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(zero, Err(Ok(LedgerError::InvalidAmount.into())));
+    let below = f.ledger.try_post_reserve_delta(
+        &f.auditor,
+        &f.sac,
+        &(-11 * UNIT),
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(below, Err(Ok(LedgerError::InvalidAmount.into())));
+    // The stored figure is untouched.
+    assert_eq!(
+        f.ledger
+            .get_report(&f.sac, &Tier::AuditorSigned)
+            .unwrap()
+            .amount,
+        10 * UNIT
+    );
+}
+
+#[test]
+fn delta_is_per_reporter_and_keeps_tier_rules() {
+    let f = listed();
+    f.ledger.post_reserve(
+        &f.auditor,
+        &f.sac,
+        &(10 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    // Another reporter has no figure of their own to adjust.
+    let res = f.ledger.try_post_reserve_delta(
+        &f.transcriber,
+        &f.sac,
+        &UNIT,
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::NoPreviousReport.into())));
+    // A non-reporter is refused before any figure is touched.
+    let stranger = Address::generate(&f.env);
+    let res = f.ledger.try_post_reserve_delta(
+        &stranger,
+        &f.sac,
+        &UNIT,
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(res, Err(Ok(LedgerError::NotReporter.into())));
+}
+
+#[test]
+fn delta_still_needs_a_fresh_as_of_and_document() {
+    let f = listed();
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(10 * UNIT),
+        &T0,
+        &hash(&f.env, 2),
+        &uri(&f.env),
+    );
+    f.env.ledger().set_timestamp(T0 + 120);
+    let stale = f.ledger.try_post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &UNIT,
+        &T0,
+        &hash(&f.env, 3),
+        &uri(&f.env),
+    );
+    assert_eq!(stale, Err(Ok(LedgerError::StaleReport.into())));
+    let short_uri = f.ledger.try_post_reserve_delta(
+        &f.issuer,
+        &f.sac,
+        &UNIT,
+        &(T0 + 60),
+        &hash(&f.env, 3),
+        &String::from_str(&f.env, "x"),
+    );
+    assert_eq!(short_uri, Err(Ok(LedgerError::UriTooShort.into())));
 }

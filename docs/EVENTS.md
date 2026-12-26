@@ -120,6 +120,23 @@ Testnet, issuer-signed, 10,200,000 PUSD as of 2026-10-05:
 Auditor-signed, 10,150,000 as of 2026-10-04:
 [`b434db8d…`](https://stellar.expert/explorer/testnet/tx/b434db8d240502176ef22f066a1d16ad3e9a4e9c35a283d0e2837bede3a811ce).
 
+### `reserve_delta_posted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_delta_posted` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `delta` | `i128` (signed) |
+| data | `amount_after` | `i128` |
+| data | `reporter` | `Address` (account) |
+| data | `as_of` | `u64` |
+
+Raised by `post_reserve_delta` immediately after the `reserve_posted` event
+carrying the resulting full figure. Indexers that only track figures can
+ignore it; it records that the reporter submitted a change, and how large.
+No testnet example yet.
+
 ### `issuer_delegate_set`
 
 | | Name | Type |
@@ -542,6 +559,40 @@ new admin address.
 | topic 2 | `new_admin` | `Address` |
 
 No data map. Raised by `accept_admin` when the proposed admin accepts the role.
+
+### `reserve_approval_changed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_approval_changed` | `Symbol` |
+| topic 1 | `asset` | `Address` |
+| data | `approved` | `bool` |
+
+Raised by `set_approved_reserve` when the approved set actually changes;
+setting the state an asset already has emits nothing. No testnet example yet.
+
+### `reserve_whitelist_toggled`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_whitelist_toggled` | `Symbol` |
+| data | `enabled` | `bool` |
+
+Raised when the admin turns denomination-whitelist enforcement on or off.
+No testnet example yet.
+
+### `reserve_snapshot_recorded`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_snapshot_recorded` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `total_reserves` | `i128` |
+| data | `ledger` | `u32` |
+
+Raised whenever the vault records a reserve snapshot: after every deposit
+and withdrawal, and on an admin's `record_reserve_snapshot()`. Only the most
+recent 32 ledgers are retained on-chain. No testnet example yet.
 
 ## Reading these events
 

@@ -395,7 +395,8 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
     // any other contract call.
     let events = env.events().all().filter_by_contract(&vault_id);
     let events = events.events();
-    assert_eq!(events.len(), 2);
+    // deposited, reserve_snapshot_recorded, coverage_dropped
+    assert_eq!(events.len(), 3);
     let (topics, data) = decode_event(&env, events.last().unwrap());
     let expected: Vec<Val> = (Symbol::new(&env, "coverage_dropped"), sac.clone()).into_val(&env);
     assert_eq!(topics, expected);
@@ -407,16 +408,23 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
 }
 
 #[test]
-fn a_covered_deposit_publishes_only_deposited() {
+fn a_covered_deposit_publishes_deposited_and_a_snapshot() {
     let f = setup();
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
     f.vault.deposit(&f.user, &(100 * UNIT));
 
     let events = f.env.events().all().filter_by_contract(&f.vault.address);
     let events = events.events();
-    assert_eq!(events.len(), 1);
-    let (topics, _) = decode_event(&f.env, events.last().unwrap());
+    assert_eq!(events.len(), 2);
+    let (topics, _) = decode_event(&f.env, events.first().unwrap());
     let expected: Vec<Val> = (Symbol::new(&f.env, "deposited"), f.user.clone()).into_val(&f.env);
+    assert_eq!(topics, expected);
+    let (topics, _) = decode_event(&f.env, events.last().unwrap());
+    let expected: Vec<Val> = (
+        Symbol::new(&f.env, "reserve_snapshot_recorded"),
+        f.sac.clone(),
+    )
+        .into_val(&f.env);
     assert_eq!(topics, expected);
 }
 
@@ -561,7 +569,7 @@ fn can_deposit_uses_the_stored_min_tier() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
-    assert_eq!(f.vault.version(), 1);
+    assert_eq!(f.vault.version(), 2);
 }
 
 // ---- simulate_coverage ----------------------------------------------------
@@ -744,5 +752,127 @@ fn constructor_rejects_a_negative_large_withdrawal_threshold() {
             approver,
             -1i128,
         ),
+    );
+}
+
+// ---- reserve denomination whitelist (#307) -------------------------------
+
+#[test]
+fn whitelist_is_off_by_default_and_deposits_work() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    assert!(!f.vault.reserve_whitelist_enabled());
+    assert!(!f.vault.is_approved_reserve(&f.sac));
+    assert!(f.vault.can_deposit());
+    assert_eq!(f.vault.deposit(&f.user, &(10 * UNIT)), 10 * UNIT);
+}
+
+#[test]
+fn enabling_whitelist_without_approval_blocks_deposits_not_withdrawals() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault.set_reserve_whitelist_enabled(&true);
+    assert!(f.vault.reserve_whitelist_enabled());
+    assert!(!f.vault.can_deposit());
+    let res = f.vault.try_deposit(&f.user, &UNIT);
+    assert_eq!(res, Err(Ok(VaultError::ReserveAssetNotApproved.into())));
+    // Existing balance still exits.
+    assert_eq!(f.vault.withdraw(&f.user, &(40 * UNIT)), 60 * UNIT);
+}
+
+#[test]
+fn approved_asset_deposits_and_removal_blocks_again() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    assert!(f.vault.set_approved_reserve(&f.sac, &true));
+    // Duplicate approval is an idempotent no-op.
+    assert!(!f.vault.set_approved_reserve(&f.sac, &true));
+    f.vault.set_reserve_whitelist_enabled(&true);
+    assert!(f.vault.is_approved_reserve(&f.sac));
+    assert!(f.vault.can_deposit());
+    assert_eq!(f.vault.deposit(&f.user, &(10 * UNIT)), 10 * UNIT);
+    assert!(f.vault.set_approved_reserve(&f.sac, &false));
+    assert!(!f.vault.set_approved_reserve(&f.sac, &false));
+    let res = f.vault.try_deposit(&f.user, &UNIT);
+    assert_eq!(res, Err(Ok(VaultError::ReserveAssetNotApproved.into())));
+    assert_eq!(f.vault.withdraw(&f.user, &(10 * UNIT)), 0);
+}
+
+#[test]
+fn whitelist_management_requires_admin_auth() {
+    let f = setup();
+    f.env.mock_auths(&[]);
+    assert!(f.vault.try_set_approved_reserve(&f.sac, &true).is_err());
+    assert!(f.vault.try_set_approved_reserve(&f.sac, &false).is_err());
+    assert!(f.vault.try_set_reserve_whitelist_enabled(&true).is_err());
+    assert!(f.vault.try_record_reserve_snapshot().is_err());
+    assert!(!f.vault.reserve_whitelist_enabled());
+}
+
+// ---- reserve snapshots for auditors (#280) -------------------------------
+
+#[test]
+fn snapshot_at_or_before_ledger() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    assert_eq!(f.vault.latest_reserve_snapshot(), None);
+    assert_eq!(f.vault.reserve_snapshot_at(&1_000), None);
+
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let first = f.vault.latest_reserve_snapshot().unwrap();
+    assert_eq!(first.asset, f.sac);
+    assert_eq!(first.total_reserves, 100 * UNIT);
+    assert_eq!(first.ledger, 1_000);
+    assert_eq!(first.timestamp, T0);
+    assert_eq!(f.vault.reserve_snapshot_at(&999), None);
+    assert_eq!(f.vault.reserve_snapshot_at(&1_000), Some(first.clone()));
+    assert_eq!(f.vault.reserve_snapshot_at(&1_005), Some(first));
+
+    f.env.ledger().set_sequence_number(1_010);
+    f.vault.withdraw(&f.user, &(30 * UNIT));
+    let second = f.vault.latest_reserve_snapshot().unwrap();
+    assert_eq!(second.total_reserves, 70 * UNIT);
+    assert_eq!(second.ledger, 1_010);
+    // A past-ledger query still answers with the earlier snapshot.
+    assert_eq!(
+        f.vault.reserve_snapshot_at(&1_005).unwrap().total_reserves,
+        100 * UNIT
+    );
+    assert_eq!(f.vault.reserve_snapshot_at(&1_010), Some(second));
+}
+
+#[test]
+fn same_ledger_snapshot_replaces_and_admin_can_record() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(10 * UNIT));
+    f.vault.deposit(&f.user, &(5 * UNIT));
+    assert_eq!(f.vault.reserve_snapshot_at(&999), None);
+    assert_eq!(
+        f.vault.latest_reserve_snapshot().unwrap().total_reserves,
+        15 * UNIT
+    );
+    f.env.ledger().set_sequence_number(1_001);
+    let recorded = f.vault.record_reserve_snapshot();
+    assert_eq!(recorded.ledger, 1_001);
+    assert_eq!(recorded.total_reserves, 15 * UNIT);
+    assert_eq!(f.vault.latest_reserve_snapshot(), Some(recorded));
+}
+
+#[test]
+fn snapshot_ring_is_bounded() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    for i in 0..(MAX_RESERVE_SNAPSHOTS + 3) {
+        f.env.ledger().set_sequence_number(1_000 + i);
+        f.vault.record_reserve_snapshot();
+    }
+    // The three oldest ledgers were pruned from the bounded ring.
+    assert_eq!(f.vault.reserve_snapshot_at(&1_002), None);
+    assert_eq!(f.vault.reserve_snapshot_at(&1_003).unwrap().ledger, 1_003);
+    assert_eq!(
+        f.vault.latest_reserve_snapshot().unwrap().ledger,
+        1_000 + MAX_RESERVE_SNAPSHOTS + 2
     );
 }
