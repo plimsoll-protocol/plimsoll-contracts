@@ -129,17 +129,19 @@ entries today: every code below is covered.
 | 16 | | [`NotAWatcher`](#16-notawatcher) | |
 | 17 | | [`AlreadyDisputed`](#17-alreadydisputed) | |
 | 18 | | [`DisputeNotFound`](#18-disputenotfound) | |
-| 19 | | [`SelfAlias`](#19-selfalias) | |
-| 20 | | [`Paused`](#20-paused) | |
-| 21 | | [`InsufficientStake`](#21-insufficientstake) | |
-| 22 | | [`LedgerTooOld`](#22-ledgertooold) | |
-| 23 | | [`NoReportToRetract`](#23-noreporttoretract) | |
-| 24 | | [`TooManyReportersPerAsset`](#24-toomanyreportersperasset) | |
-| 25 | | [`UriTooShort`](#25-uritoshort) | |
-| 26 | | [`InvalidHash`](#26-invalidhash) | |
+| 19 | [`TransferToAlreadyRegisteredReporter`](#19-transfertoalreadyregisteredreporter) | [`SelfAlias`](#19-selfalias) | |
+| 20 | [`SelfTransfer`](#20-selftransfer) | [`Paused`](#20-paused) | |
+| 21 | [`AlreadyEndorsed`](#21-alreadyendorsed) | [`InsufficientStake`](#21-insufficientstake) | |
+| 22 | [`EndorsementNotFound`](#22-endorsementnotfound) | [`LedgerTooOld`](#22-ledgertooold) | |
+| 23 | [`TooManyEndorsements`](#23-toomanyendorsements) | [`NoReportToRetract`](#23-noreporttoretract) | |
+| 24 | [`InsufficientEndorsements`](#24-insufficientendorsements) | [`TooManyReportersPerAsset`](#24-toomanyreportersperasset) | |
+| 25 | [`SelfEndorsement`](#25-selfendorsement) | [`UriTooShort`](#25-uritoshort) | |
+| 26 | [`InvalidInactivityPolicy`](#26-invalidinactivitypolicy) | [`InvalidHash`](#26-invalidhash) | |
 | 27 | | [`AliasCycle`](#27-aliascycle) | |
 | 28 | | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) | |
 | 29 | | [`NoPreviousReport`](#29-nopreviousreport) | |
+| 30 | | [`InvalidFeedKey`](#30-invalidfeedkey) | |
+| 31 | | [`RateLimited`](#31-ratelimited) | |
 
 ## RegistryError
 
@@ -275,7 +277,7 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
-### 19 `AlreadyEndorsed`
+### 21 `AlreadyEndorsed`
 
 - **Raised by:** `reporter-registry.endorse`.
 - **Cause:** The endorser has already endorsed this pending applicant.
@@ -283,21 +285,21 @@ are admin-only, so they reach maintainers rather than end users;
   needed. Withdraw the existing one with `withdraw_endorsement` first if you
   want to change your vote.
 
-### 20 `EndorsementNotFound`
+### 22 `EndorsementNotFound`
 
 - **Raised by:** `reporter-registry.withdraw_endorsement`.
 - **Cause:** The caller has no stored endorsement for that applicant.
 - **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
   endorsement you gave.
 
-### 21 `TooManyEndorsements`
+### 23 `TooManyEndorsements`
 
 - **Raised by:** `reporter-registry.endorse`.
 - **Cause:** The applicant already has the maximum of 16 valid endorsements.
 - **Remedy:** No more endorsements are needed. Ask an existing endorser to
   withdraw one before adding another.
 
-### 22 `InsufficientEndorsements`
+### 24 `InsufficientEndorsements`
 
 - **Raised by:** `reporter-registry.confirm_registration`.
 - **Cause:** The endorsement threshold is greater than zero and the applicant
@@ -305,11 +307,21 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Wait for enough registered reporters to call `endorse`, then
   confirm again before the registration window expires.
 
-### 23 `SelfEndorsement`
+### 25 `SelfEndorsement`
 
 - **Raised by:** `reporter-registry.endorse`.
 - **Cause:** The endorser and applicant are the same address.
 - **Remedy:** Have a different registered reporter endorse the applicant.
+
+### 26 `InvalidInactivityPolicy`
+
+- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
+- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
+  window would start before the reporter could ever be active. A threshold of
+  `0` disables inactivity tracking and requires `warning_secs = 0`.
+- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
+  policy, or a warning lead time shorter than or equal to the suspension
+  threshold.
 
 ## LedgerError
 
@@ -321,7 +333,9 @@ when several apply the caller sees the first:
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
 | `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `set_supply_feed` | auth, `AssetNotListed`, `InvalidFeedKey` |
+| `clear_supply_feed` | auth, `AssetNotListed` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
@@ -582,6 +596,27 @@ when several apply the caller sees the first:
   ceiling that bounds how many storage reads one coverage query may make.
 - **Remedy:** Collapse the chain by pointing the early aliases straight at the
   canonical asset.
+
+### 29 `InvalidFeedKey`
+
+- **Raised by:** `set_supply_feed(sac, feed_key)`.
+- **Cause:** `feed_key` is empty, longer than 256 bytes, or contains a byte
+  outside visible non-space ASCII (for example a space or a newline).
+- **Remedy:** Pass the external Horizon supply feed key as 1 to 256 bytes of
+  printable ASCII with no whitespace, or call `clear_supply_feed(sac)` to
+  remove an anchor. The key is only a reference; the ledger never fetches it.
+
+### 30 `RateLimited`
+
+- **Raised by:** `post_reserve`, `can_post_reserve`, `can_post_report`.
+- **Cause:** The ledger has a positive `report_rate_limit()` and this reporter
+  already posted a reserve report for this asset less than that many seconds
+  ago. The limit is per `(reporter, asset)` pair; another reporter or another
+  asset is not blocked.
+- **Remedy:** Wait until `last_post_timestamp + report_rate_limit()` seconds
+  have passed for this reporter and asset, then post again. A post exactly at
+  the boundary is accepted. The admin can lower or disable the limit with
+  `set_report_rate_limit` (`0` disables it).
 
 ## VaultError
 

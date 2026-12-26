@@ -525,6 +525,157 @@ fn revoked_reporter_is_not_active_even_with_future_expiry() {
     assert!(!client.is_reporter_active(&who));
 }
 
+// ---- inactivity notification and suspension (#315) -------------------------
+
+#[test]
+fn inactivity_policy_is_admin_only_and_validated() {
+    let (env, _admin, client) = setup();
+    assert_eq!(client.inactivity_threshold(), 0);
+    assert_eq!(client.inactivity_warning_secs(), 0);
+
+    client.set_inactivity_policy(&1_000, &200);
+    assert_eq!(env.events().all().events().len(), 1);
+    assert_eq!(client.inactivity_threshold(), 1_000);
+    assert_eq!(client.inactivity_warning_secs(), 200);
+
+    assert_eq!(
+        client.try_set_inactivity_policy(&1_000, &1_001),
+        Err(Ok(RegistryError::InvalidInactivityPolicy.into()))
+    );
+    assert_eq!(client.inactivity_threshold(), 1_000);
+    assert_eq!(client.inactivity_warning_secs(), 200);
+
+    env.mock_auths(&[]);
+    assert!(client.try_set_inactivity_policy(&50, &10).is_err());
+}
+
+#[test]
+fn inactivity_check_is_disabled_until_configured() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    env.ledger().set_timestamp(T0 + 1_000_000);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Active
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(client.is_reporter_active(&who));
+}
+
+#[test]
+fn inactivity_warns_once_before_suspension_and_recovers_on_activity() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    client.set_inactivity_policy(&1_000, &200);
+    assert_eq!(client.reporter_last_active(&who), Some(T0));
+
+    // Below the warning threshold: active and silent.
+    env.ledger().set_timestamp(T0 + 799);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Active
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+
+    // At the warning threshold: one warning, not repeated on the next check.
+    env.ledger().set_timestamp(T0 + 800);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Warning
+    );
+    assert_eq!(env.events().all().events().len(), 1);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Warning
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(client.is_reporter_active(&who));
+
+    // Recording activity clears the warning and starts a fresh period.
+    env.ledger().set_timestamp(T0 + 850);
+    client.record_reporter_activity(&who);
+    assert_eq!(env.events().all().events().len(), 1);
+    assert_eq!(client.reporter_last_active(&who), Some(T0 + 850));
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Active
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    env.ledger().set_timestamp(T0 + 850 + 800);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Warning
+    );
+    assert_eq!(env.events().all().events().len(), 1);
+}
+
+#[test]
+fn inactivity_suspends_once_and_activity_restores_the_role() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
+    client.set_inactivity_policy(&1_000, &200);
+
+    env.ledger().set_timestamp(T0 + 1_000);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Suspended
+    );
+    assert_eq!(env.events().all().events().len(), 1);
+    assert!(client.is_inactivity_suspended(&who));
+    assert!(!client.is_reporter_active(&who));
+    assert_eq!(client.role_of(&who), None);
+
+    // A repeated check does not emit a second suspension.
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Suspended
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+
+    // The reporter can recover by recording activity, or the admin by
+    // renewing the expiry.
+    client.record_reporter_activity(&who);
+    assert!(!client.is_inactivity_suspended(&who));
+    assert!(client.is_reporter_active(&who));
+    assert_eq!(client.role_of(&who), Some(Role::Auditor));
+}
+
+#[test]
+fn set_expiry_lifts_an_inactivity_suspension() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Transcriber, &String::from_str(&env, "t"));
+    client.set_inactivity_policy(&1_000, &0);
+    env.ledger().set_timestamp(T0 + 1_000);
+    assert_eq!(
+        client.check_reporter_inactivity(&who),
+        InactivityStatus::Suspended
+    );
+    client.set_expiry(&who, &(T0 + 5_000));
+    assert!(!client.is_inactivity_suspended(&who));
+    assert!(client.is_reporter_active(&who));
+    assert_eq!(client.role_of(&who), Some(Role::Transcriber));
+}
+
+#[test]
+fn inactivity_functions_reject_an_unknown_reporter() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    assert_eq!(client.reporter_last_active(&who), None);
+    assert!(!client.is_inactivity_suspended(&who));
+    assert_eq!(
+        client.try_check_reporter_inactivity(&who),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+    assert_eq!(
+        client.try_record_reporter_activity(&who),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+}
+
 // ---- access tier / RBAC (#84) ---------------------------------------------
 
 #[test]
@@ -1341,7 +1492,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
 fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 3);
+    assert_eq!(client.version(), 4);
 }
 
 #[test]
