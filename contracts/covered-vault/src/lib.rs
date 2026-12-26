@@ -15,7 +15,12 @@ use soroban_sdk::{
 };
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// Most reserve snapshots kept on-chain. The ring is deliberately small:
+/// events carry the full history, snapshots are an auditor convenience for
+/// recent ledgers only.
+pub const MAX_RESERVE_SNAPSHOTS: u32 = 32;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Covered Vault");
@@ -47,6 +52,25 @@ enum DataKey {
     PendingAdmin,
     WithdrawalDelay,
     PendingWithdrawal(Address),
+    /// Whether the reserve denomination whitelist gates deposits. Absent
+    /// means disabled, so vaults deployed before the whitelist keep
+    /// accepting their configured asset until an admin opts in.
+    ReserveWhitelistEnabled,
+    /// One approved reserve denomination.
+    ApprovedReserve(Address),
+    /// Bounded ring of recent reserve snapshots, oldest first.
+    ReserveSnapshots,
+}
+
+/// The vault's reserve position as recorded at one ledger: the configured
+/// asset and the vault's whole token balance at that moment.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveSnapshot {
+    pub asset: Address,
+    pub total_reserves: i128,
+    pub ledger: u32,
+    pub timestamp: u64,
 }
 
 #[contracttype]
@@ -68,6 +92,7 @@ pub enum VaultError {
     InvalidDelay = 6,
     NoPendingWithdrawal = 7,
     WithdrawalDelayNotElapsed = 8,
+    ReserveAssetNotApproved = 9,
 }
 
 #[contractevent]
@@ -131,6 +156,29 @@ pub struct ThresholdsUpdated {
     pub new_min_bps: u32,
     pub new_max_age: u64,
     pub new_min_tier: Tier,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveApprovalChanged {
+    #[topic]
+    pub asset: Address,
+    pub approved: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveWhitelistToggled {
+    pub enabled: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveSnapshotRecorded {
+    #[topic]
+    pub asset: Address,
+    pub total_reserves: i128,
+    pub ledger: u32,
 }
 
 #[contract]
@@ -252,6 +300,85 @@ fn set_balance(env: &Env, who: &Address, amount: i128) {
     env.storage()
         .persistent()
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+}
+
+fn reserve_whitelist_enabled(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReserveWhitelistEnabled)
+        .unwrap_or(false)
+}
+
+fn is_approved_reserve(env: &Env, asset: &Address) -> bool {
+    let key = DataKey::ApprovedReserve(asset.clone());
+    let approved = env.storage().persistent().get::<_, bool>(&key);
+    if approved.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    approved.unwrap_or(false)
+}
+
+/// Whether a deposit of the configured asset passes the denomination
+/// whitelist: always while it is disabled (the pre-whitelist behaviour),
+/// only for an approved asset once an admin enables it.
+fn reserve_asset_accepted(env: &Env, cfg: &VaultConfig) -> bool {
+    !reserve_whitelist_enabled(env) || is_approved_reserve(env, &cfg.asset)
+}
+
+fn read_reserve_snapshots(env: &Env) -> Vec<ReserveSnapshot> {
+    let key = DataKey::ReserveSnapshots;
+    let snapshots = env
+        .storage()
+        .persistent()
+        .get::<_, Vec<ReserveSnapshot>>(&key);
+    if snapshots.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    snapshots.unwrap_or_else(|| Vec::new(env))
+}
+
+/// Record the vault's current token balance as a reserve snapshot. A second
+/// record in the same ledger replaces the first, so the ring holds the last
+/// state of each of the most recent `MAX_RESERVE_SNAPSHOTS` ledgers that saw
+/// a balance change or an admin record.
+fn record_reserve_snapshot(env: &Env, cfg: &VaultConfig) -> ReserveSnapshot {
+    let snapshot = ReserveSnapshot {
+        asset: cfg.asset.clone(),
+        total_reserves: token::TokenClient::new(env, &cfg.asset)
+            .balance(&env.current_contract_address()),
+        ledger: env.ledger().sequence(),
+        timestamp: env.ledger().timestamp(),
+    };
+    let existing = read_reserve_snapshots(env);
+    let mut snapshots = Vec::new(env);
+    for entry in existing.iter() {
+        if entry.ledger != snapshot.ledger {
+            snapshots.push_back(entry);
+        }
+    }
+    snapshots.push_back(snapshot.clone());
+    while snapshots.len() > MAX_RESERVE_SNAPSHOTS {
+        snapshots.remove(0);
+    }
+    env.storage()
+        .persistent()
+        .set(&DataKey::ReserveSnapshots, &snapshots);
+    env.storage().persistent().extend_ttl(
+        &DataKey::ReserveSnapshots,
+        PERSISTENT_THRESHOLD,
+        PERSISTENT_EXTEND_TO,
+    );
+    ReserveSnapshotRecorded {
+        asset: snapshot.asset.clone(),
+        total_reserves: snapshot.total_reserves,
+        ledger: snapshot.ledger,
+    }
+    .publish(env);
+    snapshot
 }
 
 #[contractimpl]
@@ -376,6 +503,9 @@ impl CoveredVault {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
         let cfg = config(&env);
+        if !reserve_asset_accepted(&env, &cfg) {
+            panic_with_error!(&env, VaultError::ReserveAssetNotApproved);
+        }
         if !is_open(&env, &cfg) {
             panic_with_error!(&env, VaultError::NotCovered);
         }
@@ -397,6 +527,7 @@ impl CoveredVault {
             balance_after: new_balance,
         }
         .publish(&env);
+        record_reserve_snapshot(&env, &cfg);
         // Ask again now that the deposit is in the books. A deposit writes no
         // figure `is_covered` reads, so a ledger that behaves as SPEC.md says
         // answers as it did at the gate; this fires only when the answer moves
@@ -459,6 +590,7 @@ impl CoveredVault {
             balance_after: new_balance,
         }
         .publish(&env);
+        record_reserve_snapshot(&env, &cfg);
         new_balance
     }
 
@@ -535,6 +667,7 @@ impl CoveredVault {
             balance_after: new_balance,
         }
         .publish(&env);
+        record_reserve_snapshot(&env, &cfg);
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
@@ -589,9 +722,97 @@ impl CoveredVault {
         config(&env)
     }
 
-    /// Return `true` when a positive deposit would pass the coverage gate right now.
+    /// Return `true` when a positive deposit would pass the denomination
+    /// whitelist and the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
-        is_open(&env, &config(&env))
+        let cfg = config(&env);
+        reserve_asset_accepted(&env, &cfg) && is_open(&env, &cfg)
+    }
+
+    /// Approve or remove `asset` as a reserve denomination. Admin only.
+    /// Setting the state it already has is a no-op; returns whether the
+    /// set changed. Approval alone does not gate deposits: see
+    /// [`CoveredVault::set_reserve_whitelist_enabled`]. Removal never
+    /// affects existing balances or withdrawals.
+    pub fn set_approved_reserve(env: Env, asset: Address, approved: bool) -> bool {
+        admin(&env).require_auth();
+        if is_approved_reserve(&env, &asset) == approved {
+            return false;
+        }
+        let key = DataKey::ApprovedReserve(asset.clone());
+        if approved {
+            env.storage().persistent().set(&key, &true);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        bump_instance(&env);
+        ReserveApprovalChanged { asset, approved }.publish(&env);
+        true
+    }
+
+    /// Whether `asset` is an approved reserve denomination, regardless of
+    /// whether the whitelist currently gates deposits.
+    pub fn is_approved_reserve(env: Env, asset: Address) -> bool {
+        is_approved_reserve(&env, &asset)
+    }
+
+    /// Turn the reserve denomination whitelist on or off. Admin only. It is
+    /// off by default, including on vaults deployed before it existed, so
+    /// enabling it is the deliberate step that starts refusing deposits of
+    /// an unapproved configured asset with
+    /// [`VaultError::ReserveAssetNotApproved`].
+    pub fn set_reserve_whitelist_enabled(env: Env, enabled: bool) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReserveWhitelistEnabled, &enabled);
+        bump_instance(&env);
+        ReserveWhitelistToggled { enabled }.publish(&env);
+    }
+
+    pub fn reserve_whitelist_enabled(env: Env) -> bool {
+        reserve_whitelist_enabled(&env)
+    }
+
+    /// Record a reserve snapshot of the vault's current token balance.
+    /// Admin only, so the bounded ring cannot be churned by anyone else;
+    /// deposits and withdrawals record one automatically.
+    pub fn record_reserve_snapshot(env: Env) -> ReserveSnapshot {
+        admin(&env).require_auth();
+        let snapshot = record_reserve_snapshot(&env, &config(&env));
+        bump_instance(&env);
+        snapshot
+    }
+
+    /// The reserve snapshot recorded at or before `ledger`, or `None` when
+    /// the ring holds nothing that old. Soroban cannot reconstruct state at
+    /// a past ledger, so this answers only from snapshots recorded since
+    /// this feature was deployed, at most `MAX_RESERVE_SNAPSHOTS` of them;
+    /// older history lives in events, off-chain.
+    pub fn reserve_snapshot_at(env: Env, ledger: u32) -> Option<ReserveSnapshot> {
+        let mut best: Option<ReserveSnapshot> = None;
+        for entry in read_reserve_snapshots(&env).iter() {
+            if entry.ledger <= ledger
+                && best
+                    .as_ref()
+                    .is_none_or(|current| entry.ledger >= current.ledger)
+            {
+                best = Some(entry);
+            }
+        }
+        best
+    }
+
+    pub fn latest_reserve_snapshot(env: Env) -> Option<ReserveSnapshot> {
+        read_reserve_snapshots(&env).last()
+    }
+
+    /// Every retained reserve snapshot, oldest first.
+    pub fn reserve_snapshots(env: Env) -> Vec<ReserveSnapshot> {
+        read_reserve_snapshots(&env)
     }
 
     /// The contract version, raised on every behavioural change.

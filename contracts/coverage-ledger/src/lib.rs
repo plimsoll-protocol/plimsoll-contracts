@@ -150,6 +150,7 @@ pub enum LedgerError {
     TooManyReportersPerAsset = 24,
     UriTooShort = 25,
     InvalidHash = 26,
+    NoPreviousReport = 27,
 }
 
 #[contractevent]
@@ -191,6 +192,22 @@ pub struct ReservePosted {
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
     pub doc_uri: String,
+}
+
+/// A reserve figure restated by delta: `amount_after` is the full figure
+/// now stored (also carried by the `reserve_posted` event in the same
+/// transaction); `delta` is the signed change the reporter submitted.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveDeltaPosted {
+    #[topic]
+    pub sac: Address,
+    #[topic]
+    pub tier: Tier,
+    pub delta: i128,
+    pub amount_after: i128,
+    pub reporter: Address,
+    pub as_of: u64,
 }
 
 #[contractevent]
@@ -843,6 +860,27 @@ fn push_recent_report(env: &Env, entry: RecentReport) {
     write_persistent(env, &key, &updated);
 }
 
+/// The tier `reporter` speaks at for `sac`, from identity alone: the asset's
+/// issuer or its delegate is `IssuerSigned`, otherwise the registry role
+/// decides. Shared by `post_reserve` validation and delta reporting, which
+/// must find the reporter's previous figure at the tier they speak at now.
+fn reporter_tier(
+    env: &Env,
+    reporter: &Address,
+    sac: &Address,
+    asset: &AssetRecord,
+) -> Result<Tier, LedgerError> {
+    if speaks_for_issuer(env, sac, &asset.issuer, reporter) {
+        Ok(Tier::IssuerSigned)
+    } else {
+        match RegistryClient::new(env, &registry(env)).role_of(reporter) {
+            Some(Role::Auditor) => Ok(Tier::AuditorSigned),
+            Some(Role::Transcriber) => Ok(Tier::Transcribed),
+            _ => Err(LedgerError::NotReporter),
+        }
+    }
+}
+
 /// The cheap half of `validate_post_reserve`: paused state, listing, identity
 /// and tier, and the figure checks (amount, URI, timestamp, plausibility,
 /// staleness). No tier-cap counting, so `post_reserve` can run it without
@@ -864,15 +902,7 @@ fn check_figure_and_tier(
         Some(asset) => asset,
         None => return Err(LedgerError::AssetNotListed),
     };
-    let tier = if speaks_for_issuer(env, sac, &asset.issuer, reporter) {
-        Tier::IssuerSigned
-    } else {
-        match RegistryClient::new(env, &registry(env)).role_of(reporter) {
-            Some(Role::Auditor) => Tier::AuditorSigned,
-            Some(Role::Transcriber) => Tier::Transcribed,
-            _ => return Err(LedgerError::NotReporter),
-        }
-    };
+    let tier = reporter_tier(env, reporter, sac, &asset)?;
     if amount < 0 {
         return Err(LedgerError::InvalidAmount);
     }
@@ -1012,6 +1042,97 @@ fn latest_for(env: &Env, sac: &Address, reporter: &Address) -> Option<ReserveRep
         }
     }
     best
+}
+
+/// The body of `post_reserve` without its auth check, so
+/// `post_reserve_delta` can reuse every validation and write after doing
+/// its own `require_auth` once. Callers must authorise `reporter` first.
+fn post_reserve_inner(
+    env: &Env,
+    reporter: Address,
+    sac: Address,
+    amount: i128,
+    as_of: u64,
+    doc_hash: BytesN<32>,
+    doc_uri: String,
+) -> Tier {
+    require_not_paused(env);
+    let tier = match check_figure_and_tier(env, &reporter, &sac, amount, as_of, &doc_hash, &doc_uri)
+    {
+        Ok(tier) => tier,
+        Err(error) => panic_with_error!(env, error),
+    };
+    // A placeholder is not a source document. The floor is admin-settable
+    // because the length that carries information depends on the scheme
+    // a reporter uses (`ipfs://` needs fewer bytes than `https://`).
+    if doc_uri.len() < configured_min_doc_uri_len(env) {
+        panic_with_error!(env, LedgerError::UriTooShort);
+    }
+    let now = env.ledger().timestamp();
+
+    migrate_legacy(env, &sac, tier);
+    let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
+    let mut index = reporters(env, &sac, tier);
+    if !index.contains(&reporter) {
+        let registry_client = RegistryClient::new(env, &registry(env));
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            index = reclaim_slots(env, &registry_client, &sac, tier, &index);
+        }
+        if index.len() >= MAX_REPORTERS_PER_TIER {
+            panic_with_error!(env, LedgerError::TooManyReporters);
+        }
+        // The registry's cap on how many reporters one asset may hold. A
+        // reporter who already speaks for this asset at another tier keeps
+        // their slot: the cap counts reporters, not entries.
+        let mut asset = asset_reporters(env, &sac);
+        if !asset.contains(&reporter) {
+            let max = registry_client.max_reporters();
+            if asset.len() >= max {
+                reclaim_asset(env, &registry_client, &sac);
+                asset = asset_reporters(env, &sac);
+            }
+            if asset.len() >= max {
+                panic_with_error!(env, LedgerError::TooManyReportersPerAsset);
+            }
+        }
+        index.push_back(reporter.clone());
+        write_persistent(env, &DataKey::Reporters(sac.clone(), tier), &index);
+    }
+    let report = ReserveReport {
+        amount,
+        as_of,
+        posted_at: now,
+        tier,
+        reporter: reporter.clone(),
+        doc_hash: doc_hash.clone(),
+        doc_uri: doc_uri.clone(),
+        protocol_version: PROTOCOL_VERSION,
+    };
+    write_persistent(env, &key, &report);
+    push_recent_report(
+        env,
+        RecentReport {
+            sac: sac.clone(),
+            report: report.clone(),
+        },
+    );
+    write_persistent(
+        env,
+        &DataKey::ReportPostedLedger(sac.clone(), tier, reporter.clone()),
+        &env.ledger().sequence(),
+    );
+    bump_instance(env);
+    ReservePosted {
+        sac: sac.clone(),
+        tier,
+        amount,
+        as_of,
+        reporter,
+        doc_hash,
+        doc_uri,
+    }
+    .publish(env);
+    tier
 }
 
 #[contractimpl]
@@ -1307,84 +1428,96 @@ impl CoverageLedger {
         doc_uri: String,
     ) -> Tier {
         reporter.require_auth();
+        post_reserve_inner(&env, reporter, sac, amount, as_of, doc_hash, doc_uri)
+    }
+
+    /// Restate the reporter's reserve figure for `sac` by a signed change
+    /// since their last report, instead of resubmitting the whole figure.
+    /// The resulting amount goes through exactly the `post_reserve` checks
+    /// (tier, plausibility, staleness, caps, document) and is stored as a
+    /// full report, so readers cannot tell how it was submitted.
+    ///
+    /// The previous figure is the reporter's own latest report at the tier
+    /// they speak at now; a reporter whose role changed has no previous
+    /// figure at the new tier and must post a full figure first.
+    ///
+    /// # Arguments
+    /// * `reporter` - must authorise this call; determines the report's tier
+    /// * `sac` - the listed asset
+    /// * `delta` - signed change in the asset's smallest unit; must be
+    ///   non-zero and must not take the figure below zero
+    /// * `as_of` - as in `post_reserve`
+    /// * `doc_hash` / `doc_uri` - as in `post_reserve`; the document attests
+    ///   the resulting figure, not just the change
+    ///
+    /// # Errors
+    /// * [`LedgerError::NoPreviousReport`] when the reporter has no stored
+    ///   figure for `sac` at their current tier to apply the delta to
+    /// * [`LedgerError::InvalidAmount`] when `delta` is zero, or the result
+    ///   would be negative or overflow
+    /// * every error `post_reserve` can raise for the resulting figure
+    ///
+    /// # Events
+    /// * [`ReservePosted`] with the resulting figure, then
+    ///   [`ReserveDeltaPosted`] with the submitted change
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_reserve_delta(
+        env: Env,
+        reporter: Address,
+        sac: Address,
+        delta: i128,
+        as_of: u64,
+        doc_hash: BytesN<32>,
+        doc_uri: String,
+    ) -> Tier {
+        reporter.require_auth();
         require_not_paused(&env);
-        let tier = match check_figure_and_tier(
-            &env, &reporter, &sac, amount, as_of, &doc_hash, &doc_uri,
-        ) {
+        if delta == 0 {
+            panic_with_error!(&env, LedgerError::InvalidAmount);
+        }
+        let asset = match read_persistent::<AssetRecord>(&env, &DataKey::Asset(sac.clone())) {
+            Some(asset) => asset,
+            None => panic_with_error!(&env, LedgerError::AssetNotListed),
+        };
+        let tier = match reporter_tier(&env, &reporter, &sac, &asset) {
             Ok(tier) => tier,
             Err(error) => panic_with_error!(&env, error),
         };
-        // A placeholder is not a source document. The floor is admin-settable
-        // because the length that carries information depends on the scheme
-        // a reporter uses (`ipfs://` needs fewer bytes than `https://`).
-        if doc_uri.len() < configured_min_doc_uri_len(&env) {
-            panic_with_error!(&env, LedgerError::UriTooShort);
-        }
-        let now = env.ledger().timestamp();
-
-        migrate_legacy(&env, &sac, tier);
-        let key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
-        let mut index = reporters(&env, &sac, tier);
-        if !index.contains(&reporter) {
-            let registry_client = RegistryClient::new(&env, &registry(&env));
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                index = reclaim_slots(&env, &registry_client, &sac, tier, &index);
-            }
-            if index.len() >= MAX_REPORTERS_PER_TIER {
-                panic_with_error!(&env, LedgerError::TooManyReporters);
-            }
-            // The registry's cap on how many reporters one asset may hold. A
-            // reporter who already speaks for this asset at another tier keeps
-            // their slot: the cap counts reporters, not entries.
-            let mut asset = asset_reporters(&env, &sac);
-            if !asset.contains(&reporter) {
-                let max = registry_client.max_reporters();
-                if asset.len() >= max {
-                    reclaim_asset(&env, &registry_client, &sac);
-                    asset = asset_reporters(&env, &sac);
-                }
-                if asset.len() >= max {
-                    panic_with_error!(&env, LedgerError::TooManyReportersPerAsset);
-                }
-            }
-            index.push_back(reporter.clone());
-            write_persistent(&env, &DataKey::Reporters(sac.clone(), tier), &index);
-        }
-        let report = ReserveReport {
-            amount,
-            as_of,
-            posted_at: now,
-            tier,
-            reporter: reporter.clone(),
-            doc_hash: doc_hash.clone(),
-            doc_uri: doc_uri.clone(),
-            protocol_version: PROTOCOL_VERSION,
+        let previous = read_persistent::<ReserveReport>(
+            &env,
+            &DataKey::ReportBy(sac.clone(), tier, reporter.clone()),
+        )
+        .or_else(|| {
+            read_persistent::<ReserveReport>(&env, &DataKey::Report(sac.clone(), tier))
+                .filter(|report| report.reporter == reporter)
+        });
+        let previous = match previous {
+            Some(previous) => previous,
+            None => panic_with_error!(&env, LedgerError::NoPreviousReport),
         };
-        write_persistent(&env, &key, &report);
-        push_recent_report(
+        let amount = match previous.amount.checked_add(delta) {
+            Some(amount) if amount >= 0 => amount,
+            _ => panic_with_error!(&env, LedgerError::InvalidAmount),
+        };
+        let posted_tier = post_reserve_inner(
             &env,
-            RecentReport {
-                sac: sac.clone(),
-                report: report.clone(),
-            },
-        );
-        write_persistent(
-            &env,
-            &DataKey::ReportPostedLedger(sac.clone(), tier, reporter.clone()),
-            &env.ledger().sequence(),
-        );
-        bump_instance(&env);
-        ReservePosted {
-            sac: sac.clone(),
-            tier,
+            reporter.clone(),
+            sac.clone(),
             amount,
             as_of,
-            reporter,
             doc_hash,
             doc_uri,
+        );
+        ReserveDeltaPosted {
+            sac,
+            tier: posted_tier,
+            delta,
+            amount_after: amount,
+            reporter,
+            as_of,
         }
         .publish(&env);
-        tier
+        posted_tier
     }
 
     /// Return the asset record for `sac`, or `None` if not listed.
