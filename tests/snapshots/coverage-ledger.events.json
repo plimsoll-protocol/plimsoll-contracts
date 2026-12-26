@@ -99,6 +99,16 @@
       }
     },
     {
+      "name": "aggregation_strategy_set",
+      "topics": [
+        "aggregation_strategy_set",
+        "<contract>"
+      ],
+      "data": {
+        "strategy": 1
+      }
+    },
+    {
       "name": "asset_delisted",
       "topics": [
         "asset_delisted",

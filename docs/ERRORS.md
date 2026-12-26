@@ -270,6 +270,42 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
+### 19 `AlreadyEndorsed`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser has already endorsed this pending applicant.
+- **Remedy:** Read `endorsements_of(applicant)`; no second endorsement is
+  needed. Withdraw the existing one with `withdraw_endorsement` first if you
+  want to change your vote.
+
+### 20 `EndorsementNotFound`
+
+- **Raised by:** `reporter-registry.withdraw_endorsement`.
+- **Cause:** The caller has no stored endorsement for that applicant.
+- **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
+  endorsement you gave.
+
+### 21 `TooManyEndorsements`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The applicant already has the maximum of 16 valid endorsements.
+- **Remedy:** No more endorsements are needed. Ask an existing endorser to
+  withdraw one before adding another.
+
+### 22 `InsufficientEndorsements`
+
+- **Raised by:** `reporter-registry.confirm_registration`.
+- **Cause:** The endorsement threshold is greater than zero and the applicant
+  has fewer valid endorsements than the threshold.
+- **Remedy:** Wait for enough registered reporters to call `endorse`, then
+  confirm again before the registration window expires.
+
+### 23 `SelfEndorsement`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser and applicant are the same address.
+- **Remedy:** Have a different registered reporter endorse the applicant.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -586,6 +622,13 @@ users meet most.
 - **Cause:** The queued withdrawal's `available_at` is later than the current
   ledger timestamp.
 - **Remedy:** Retry at or after `available_at`.
+
+### 9 `InvalidCoverageFloor`
+
+- **Raised by:** `covered-vault.set_coverage_floor`.
+- **Cause:** The requested floor is `0` bps. A zero floor would mark nothing
+  at-risk, so the vault requires a positive floor.
+- **Remedy:** Pass a positive bps value, for example `10_000` for 100%.
 
 ## Errors from the asset contract
 

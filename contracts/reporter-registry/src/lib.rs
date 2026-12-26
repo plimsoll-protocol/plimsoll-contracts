@@ -25,6 +25,8 @@ const MAX_CONTACT_HASH_LEN: u32 = 64;
 pub const DISPUTE_HOLDING_PERIOD_SECS: u64 = 86_400;
 /// Most category tags a reporter may self-assign at once.
 const MAX_TAGS: u32 = 5;
+/// Most endorsements one pending applicant may hold.
+const MAX_ENDORSEMENTS_PER_APPLICANT: u32 = 16;
 
 /// Contract version. Increment on every behavioural change.
 const VERSION: u32 = 2;
@@ -69,6 +71,12 @@ enum DataKey {
     /// Every reporter ever registered and not since revoked, in registration
     /// order. Append-only, so stored keys keep their discriminants.
     Reporters,
+    /// Endorsers that have vouched for a pending applicant, in endorsement
+    /// order.
+    Endorsements(Address),
+    /// Number of endorsements a pending applicant needs before
+    /// `confirm_registration` succeeds. Absent means `0` (disabled).
+    EndorsementThreshold,
 }
 
 #[contracttype]
@@ -110,6 +118,11 @@ pub enum RegistryError {
     RegistrationExpired = 16,
     TooManyTags = 17,
     UntrustedLedger = 18,
+    AlreadyEndorsed = 19,
+    EndorsementNotFound = 20,
+    TooManyEndorsements = 21,
+    InsufficientEndorsements = 22,
+    SelfEndorsement = 23,
 }
 
 #[contractevent]
@@ -295,6 +308,33 @@ pub struct ReportRejected {
     pub dispute_count: u32,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterEndorsed {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementWithdrawn {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementThresholdSet {
+    #[topic]
+    pub threshold: u32,
+}
+
 #[contract]
 pub struct ReporterRegistry;
 
@@ -397,6 +437,55 @@ fn require_registered(env: &Env, reporter: &Address) {
         .has(&DataKey::Reporter(reporter.clone()))
     {
         panic_with_error!(env, RegistryError::ReporterNotFound);
+    }
+}
+
+fn is_registered(env: &Env, reporter: &Address) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DataKey::Reporter(reporter.clone()))
+}
+
+fn endorsement_threshold_value(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::EndorsementThreshold)
+        .unwrap_or(0)
+}
+
+fn stored_endorsements(env: &Env, applicant: &Address) -> Vec<Address> {
+    let key = DataKey::Endorsements(applicant.clone());
+    let stored = env.storage().persistent().get::<_, Vec<Address>>(&key);
+    if stored.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    stored.unwrap_or_else(|| Vec::new(env))
+}
+
+/// Endorsers that still hold a registration, in endorsement order. A revoked
+/// reporter's endorsement stops counting without a second admin action.
+fn valid_endorsements(env: &Env, applicant: &Address) -> Vec<Address> {
+    let stored = stored_endorsements(env, applicant);
+    let mut valid = Vec::new(env);
+    for endorser in stored.iter() {
+        if is_registered(env, &endorser) && !valid.contains(&endorser) {
+            valid.push_back(endorser);
+        }
+    }
+    valid
+}
+
+fn write_endorsements(env: &Env, applicant: &Address, endorsers: &Vec<Address>) {
+    let key = DataKey::Endorsements(applicant.clone());
+    if endorsers.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, endorsers);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
 }
 
@@ -727,6 +816,10 @@ impl ReporterRegistry {
         if env.ledger().sequence() > pending.expires_at_ledger {
             panic_with_error!(&env, RegistryError::RegistrationExpired);
         }
+        let threshold = endorsement_threshold_value(&env);
+        if threshold > 0 && Self::endorsement_count(env.clone(), reporter.clone()) < threshold {
+            panic_with_error!(&env, RegistryError::InsufficientEndorsements);
+        }
         env.storage().persistent().remove(&pending_key);
 
         let key = DataKey::Reporter(reporter.clone());
@@ -787,6 +880,103 @@ impl ReporterRegistry {
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         Some(pending)
+    }
+
+    /// Set the number of endorsement votes a pending applicant needs before
+    /// `confirm_registration` accepts them. Zero (the default) disables the
+    /// requirement, so an upgraded registry keeps its existing onboarding flow.
+    pub fn set_endorsement_threshold(env: Env, threshold: u32) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::EndorsementThreshold, &threshold);
+        bump_instance(&env);
+        EndorsementThresholdSet { threshold }.publish(&env);
+    }
+
+    /// The endorsement threshold, or `0` when the requirement is disabled.
+    pub fn endorsement_threshold(env: Env) -> u32 {
+        endorsement_threshold_value(&env)
+    }
+
+    /// Vouch for a pending applicant. Only a registered reporter may endorse,
+    /// and an address cannot endorse itself. The endorsement is recorded once
+    /// per endorser; a later call fails with `AlreadyEndorsed`.
+    ///
+    /// The applicant must have a live pending registration. Endorsements stop
+    /// counting when the endorser is later revoked.
+    pub fn endorse(env: Env, endorser: Address, applicant: Address) -> u32 {
+        endorser.require_auth();
+        require_registered(&env, &endorser);
+        if endorser == applicant {
+            panic_with_error!(&env, RegistryError::SelfEndorsement);
+        }
+        let pending_key = DataKey::PendingReporter(applicant.clone());
+        let pending: PendingReporter = match env.storage().persistent().get(&pending_key) {
+            Some(pending) => pending,
+            None => panic_with_error!(&env, RegistryError::PendingRegistrationNotFound),
+        };
+        if env.ledger().sequence() > pending.expires_at_ledger {
+            panic_with_error!(&env, RegistryError::RegistrationExpired);
+        }
+        let mut endorsers = valid_endorsements(&env, &applicant);
+        if endorsers.contains(&endorser) {
+            panic_with_error!(&env, RegistryError::AlreadyEndorsed);
+        }
+        if endorsers.len() >= MAX_ENDORSEMENTS_PER_APPLICANT {
+            panic_with_error!(&env, RegistryError::TooManyEndorsements);
+        }
+        endorsers.push_back(endorser.clone());
+        let endorsement_count = endorsers.len();
+        write_endorsements(&env, &applicant, &endorsers);
+        bump_instance(&env);
+        ReporterEndorsed {
+            applicant,
+            endorser,
+            endorsement_count,
+        }
+        .publish(&env);
+        endorsement_count
+    }
+
+    /// Withdraw an endorsement previously given to `applicant`. Fails with
+    /// `EndorsementNotFound` when `endorser` has no stored endorsement for
+    /// that applicant.
+    pub fn withdraw_endorsement(env: Env, endorser: Address, applicant: Address) -> u32 {
+        endorser.require_auth();
+        let stored = stored_endorsements(&env, &applicant);
+        if !stored.contains(&endorser) {
+            panic_with_error!(&env, RegistryError::EndorsementNotFound);
+        }
+        let mut endorsers = valid_endorsements(&env, &applicant);
+        let position = endorsers
+            .iter()
+            .position(|entry| entry == endorser)
+            .and_then(|i| u32::try_from(i).ok());
+        if let Some(position) = position {
+            endorsers.remove(position);
+        }
+        let endorsement_count = endorsers.len();
+        write_endorsements(&env, &applicant, &endorsers);
+        bump_instance(&env);
+        EndorsementWithdrawn {
+            applicant,
+            endorser,
+            endorsement_count,
+        }
+        .publish(&env);
+        endorsement_count
+    }
+
+    /// The endorsers that currently count for `applicant`: those still
+    /// registered, in endorsement order.
+    pub fn endorsements_of(env: Env, applicant: Address) -> Vec<Address> {
+        valid_endorsements(&env, &applicant)
+    }
+
+    /// How many registered reporters currently endorse `applicant`.
+    pub fn endorsement_count(env: Env, applicant: Address) -> u32 {
+        valid_endorsements(&env, &applicant).len()
     }
 
     /// Remove a reporter from the registry.

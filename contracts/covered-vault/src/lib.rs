@@ -47,6 +47,11 @@ enum DataKey {
     PendingAdmin,
     WithdrawalDelay,
     PendingWithdrawal(Address),
+    /// Minimum coverage ratio (bps) the asset must keep to stay healthy.
+    /// Absent means `VaultConfig::min_bps`.
+    CoverageFloor,
+    /// Whether the asset is currently marked at-risk. Absent means healthy.
+    AtRisk,
 }
 
 #[contracttype]
@@ -68,6 +73,7 @@ pub enum VaultError {
     InvalidDelay = 6,
     NoPendingWithdrawal = 7,
     WithdrawalDelayNotElapsed = 8,
+    InvalidCoverageFloor = 9,
 }
 
 #[contractevent]
@@ -131,6 +137,32 @@ pub struct ThresholdsUpdated {
     pub new_min_bps: u32,
     pub new_max_age: u64,
     pub new_min_tier: Tier,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageFloorUpdated {
+    pub old_floor_bps: u32,
+    pub new_floor_bps: u32,
+}
+
+/// The asset's coverage fell below the configured floor and it is now marked
+/// at-risk. A keeper can watch this event and restate reserves.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetAtRisk {
+    #[topic]
+    pub asset: Address,
+    pub bps: u32,
+}
+
+/// The asset's coverage is back at or above the configured floor.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetRecovered {
+    #[topic]
+    pub asset: Address,
+    pub bps: u32,
 }
 
 #[contract]
@@ -211,6 +243,50 @@ fn is_open(env: &Env, cfg: &VaultConfig) -> bool {
         &cfg.max_age,
         &cfg.min_tier,
     )
+}
+
+/// The configured minimum coverage ratio in bps. Until an admin sets a
+/// separate floor, the deposit gate's `min_bps` is used.
+fn coverage_floor(env: &Env, cfg: &VaultConfig) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::CoverageFloor)
+        .unwrap_or(cfg.min_bps)
+}
+
+fn marked_at_risk(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::AtRisk)
+        .unwrap_or(false)
+}
+
+/// Re-read coverage from the ledger and update the at-risk marker. Publishes
+/// `asset_at_risk` or `asset_recovered` only when the state changes.
+fn refresh_at_risk(env: &Env, cfg: &VaultConfig) -> bool {
+    let bps = CoverageLedgerClient::new(env, &cfg.ledger)
+        .coverage(&cfg.asset, &cfg.min_tier)
+        .map(|coverage| coverage.bps)
+        .unwrap_or(0);
+    let at_risk = bps < coverage_floor(env, cfg);
+    if at_risk != marked_at_risk(env) {
+        if at_risk {
+            env.storage().instance().set(&DataKey::AtRisk, &true);
+            AssetAtRisk {
+                asset: cfg.asset.clone(),
+                bps,
+            }
+            .publish(env);
+        } else {
+            env.storage().instance().remove(&DataKey::AtRisk);
+            AssetRecovered {
+                asset: cfg.asset.clone(),
+                bps,
+            }
+            .publish(env);
+        }
+    }
+    at_risk
 }
 
 fn balance_of(env: &Env, who: &Address) -> i128 {
@@ -407,6 +483,13 @@ impl CoveredVault {
             }
             .publish(&env);
         }
+        // Keep the floor marker current when a deposit can move it: either
+        // the floor is stricter than the gate just passed, or the asset was
+        // already marked at-risk. The default floor equals `min_bps`, so a
+        // healthy vault costs no extra ledger call here.
+        if marked_at_risk(&env) || coverage_floor(&env, &cfg) > cfg.min_bps {
+            refresh_at_risk(&env, &cfg);
+        }
         new_balance
     }
 
@@ -592,6 +675,52 @@ impl CoveredVault {
     /// Return `true` when a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
         is_open(&env, &config(&env))
+    }
+
+    /// Set the minimum coverage ratio (bps) the asset must maintain to stay
+    /// healthy. A value of zero is rejected; the floor is always positive.
+    /// Changing the floor affects the next `sync_at_risk` call, not past
+    /// events or deposit results.
+    pub fn set_coverage_floor(env: Env, floor_bps: u32) {
+        admin(&env).require_auth();
+        if floor_bps == 0 {
+            panic_with_error!(&env, VaultError::InvalidCoverageFloor);
+        }
+        let cfg = config(&env);
+        let old_floor_bps = coverage_floor(&env, &cfg);
+        env.storage()
+            .instance()
+            .set(&DataKey::CoverageFloor, &floor_bps);
+        bump_instance(&env);
+        CoverageFloorUpdated {
+            old_floor_bps,
+            new_floor_bps: floor_bps,
+        }
+        .publish(&env);
+    }
+
+    /// The coverage floor in bps. Defaults to the deposit gate's `min_bps`
+    /// until an admin sets a separate floor.
+    pub fn coverage_floor_bps(env: Env) -> u32 {
+        coverage_floor(&env, &config(&env))
+    }
+
+    /// Whether the asset is currently marked at-risk. The marker changes only
+    /// through `sync_at_risk`, so it is an on-chain state a keeper or UI can
+    /// read without calling the ledger.
+    pub fn is_at_risk(env: Env) -> bool {
+        marked_at_risk(&env)
+    }
+
+    /// Permissionless keeper hook: evaluate the asset's current coverage
+    /// against the configured floor, mark it at-risk when coverage is below
+    /// the floor (or missing), and clear the marker when coverage recovers.
+    /// Returns the resulting at-risk state. Emits `asset_at_risk` or
+    /// `asset_recovered` only on a change of state.
+    pub fn sync_at_risk(env: Env) -> bool {
+        let cfg = config(&env);
+        bump_instance(&env);
+        refresh_at_risk(&env, &cfg)
     }
 
     /// The contract version, raised on every behavioural change.

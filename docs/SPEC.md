@@ -45,6 +45,7 @@ it exists to show the integration in about 100 lines.
 | --- | --- | --- |
 | `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3`, `Watcher = 4` |
 | `Tier` | `u32` enum | `Transcribed = 1`, `IssuerSigned = 2`, `AuditorSigned = 3` (ordered: higher is stronger) |
+| `AggregationStrategy` | `u32` enum | `Freshest = 0` (default), `Median = 1`, `Mean = 2`, `Min = 3` |
 | `CoverageStatus` | `u32` enum | `Uncovered = 0`, `Stale = 1`, `Covered = 2` (ordered: higher is better) |
 | `ReporterInfo` | struct | `role: Role`, `name: String`, `added_at: u64` |
 | `ReporterMetadata` | struct | `name: Option<Symbol>`, `website_uri: Option<String>`, `contact_hash: Option<Bytes>` |
@@ -1350,6 +1351,135 @@ path does not sweep; a direct call fails with `StakeTargetNotConfigured`.
 `InvalidKeyRotation = 10` and `UntrustedStakeSource = 11` are appended to
 `RegistryError`. `InvalidStakeTarget = 7` and
 `StakeTargetNotConfigured = 8` are appended to `VaultError`.
+## Coverage floor, endorsements, and aggregation strategies (issues #284, #296, #299)
+
+### Covered vault: configurable coverage floor and at-risk state (issue #284)
+
+The vault can track a coverage floor independently of its deposit gate. The
+floor defaults to the vault's `min_bps` until an admin sets a separate value,
+so existing vaults keep their behaviour without a migration.
+
+**Storage**
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `CoverageFloor` | instance | `u32`: minimum coverage ratio in bps. Absent means `Config.min_bps` |
+| `AtRisk` | instance | `bool`: true while the asset is marked at-risk. Absent means healthy |
+
+**Functions**
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_coverage_floor(floor_bps: u32)` | admin | `()` | `InvalidCoverageFloor` (`floor_bps == 0`) | `coverage_floor_updated old_floor_bps, new_floor_bps` |
+| `coverage_floor_bps()` | — | `u32` (the effective floor) | — | — |
+| `sync_at_risk()` | none (permissionless) | `bool` (at-risk after sync) | — | `asset_at_risk {asset} bps` on transition to at-risk; `asset_recovered {asset} bps` on recovery |
+| `is_at_risk()` | — | `bool` | — | — |
+
+Rules:
+
+- An asset is at-risk when the coverage `coverage-ledger.coverage(asset,
+  min_tier)` reports is below the floor, or when no qualifying coverage exists
+  (treated as `0` bps).
+- `sync_at_risk` reads the ledger's current `coverage`, compares `bps` with the
+  floor, and updates the marker. It is idempotent: an event is published only
+  when the state changes. Any address can call it, so a keeper does not need
+  the admin key. The marker lives in instance storage and is read by
+  `is_at_risk` without a cross-contract call.
+- `set_coverage_floor` rejects `0` with the new `InvalidCoverageFloor = 9`
+  error (appended to `VaultError`). A positive floor above 10,000 bps is valid
+  and means the asset must stay over-collateralised to avoid the at-risk mark.
+- Changing the floor affects later `sync_at_risk` calls. A successful
+  `deposit` also refreshes the marker when the floor is stricter than `min_bps`
+  or when the asset is already marked, while a healthy vault with the default
+  floor costs no extra ledger call. Deposits and withdrawals still use the
+  existing `min_bps`/`max_age`/`min_tier` gate, so at-risk marking never blocks
+  a withdrawal.
+
+### Reporter registry: reporter endorsements (issue #296)
+
+Existing registered reporters can vouch for pending applicants before they
+confirm their registration.
+
+**Storage**
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `Endorsements(Address)` | persistent, TTL extended on write and read | `Vec<Address>`: endorsers in endorsement order |
+| `EndorsementThreshold` | instance | `u32`: required endorsements before confirmation. Absent means `0` (disabled) |
+
+**Functions**
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_endorsement_threshold(threshold: u32)` | admin | `()` | — | `endorsement_threshold_set {threshold}` |
+| `endorsement_threshold()` | — | `u32` (`0` when disabled) | — | — |
+| `endorse(endorser: Address, applicant: Address)` | endorser | `u32` (valid endorsement count) | `ReporterNotFound` (endorser not registered), `SelfEndorsement`, `PendingRegistrationNotFound`, `RegistrationExpired`, `AlreadyEndorsed`, `TooManyEndorsements` | `reporter_endorsed {applicant, endorser} endorsement_count` |
+| `withdraw_endorsement(endorser: Address, applicant: Address)` | endorser | `u32` (remaining count) | `EndorsementNotFound` | `endorsement_withdrawn {applicant, endorser} endorsement_count` |
+| `endorsements_of(applicant: Address)` | — | `Vec<Address>` (currently valid endorsers) | — | — |
+| `endorsement_count(applicant: Address)` | — | `u32` (valid endorsers) | — | — |
+
+Rules:
+
+- `endorse` requires a registered endorser and a live `PendingReporter` entry
+  for `applicant`. An address cannot endorse itself. Each endorser appears once
+  per applicant; at most `MAX_ENDORSEMENTS_PER_APPLICANT = 16` valid
+  endorsements are kept.
+- Only endorsements from currently registered reporters count. When an endorser
+  is revoked, their endorsement stops counting without a second admin action;
+  the stale entry is dropped from the valid list and overwritten on the next
+  write.
+- When `endorsement_threshold` is greater than zero, `confirm_registration`
+  fails with `InsufficientEndorsements` until the applicant has at least that
+  many valid endorsements. Threshold `0` (the default) disables the requirement,
+  so an upgraded registry keeps its existing onboarding flow.
+- `withdraw_endorsement` removes the caller's stored endorsement and decreases
+  the count. Calling it without an endorsement fails with
+  `EndorsementNotFound`.
+- New error codes appended to `RegistryError`: `AlreadyEndorsed = 19`,
+  `EndorsementNotFound = 20`, `TooManyEndorsements = 21`,
+  `InsufficientEndorsements = 22`, `SelfEndorsement = 23`.
+
+### Coverage ledger: aggregation strategy selector (issue #299)
+
+An admin can choose how `coverage` combines the counting reserve reports of an
+asset across reporters.
+
+**Storage**
+
+| Key | Storage | Value |
+| --- | --- | --- |
+| `Aggregation(Address)` | persistent, TTL extended on write and read | `AggregationStrategy`: absent means `Freshest` |
+
+**Functions**
+
+| Function | Auth | Returns | Errors | Event |
+| --- | --- | --- | --- | --- |
+| `set_aggregation_strategy(sac: Address, strategy: AggregationStrategy)` | admin | `()` | `AssetNotListed` | `aggregation_strategy_set {sac} strategy` |
+| `aggregation_strategy(sac: Address)` | — | `AggregationStrategy` (`Freshest` by default) | — | — |
+
+Rules:
+
+- `Freshest` (the default) preserves the original rule: pick the counting,
+  non-disputed report with the latest `as_of`, ties to the stronger tier, then
+  first-post order.
+- `Median`, `Mean` and `Min` collect every counting, non-disputed report at or
+  above `min_tier` (issuer-signed reports need the issuer or its delegate;
+  auditor and transcriber reports need the matching registry role). They
+  combine the reserve amounts: `Min` takes the lowest, `Mean` the arithmetic
+  mean rounded down, and `Median` the middle value (mean of the two middle
+  values for an even count, rounded down). Amounts are non-negative, so no
+  aggregation can overflow.
+- An aggregated `Coverage` reports the combined reserve amount and its `bps`
+  against the supply figure, with the weakest tier among the included reports
+  and their oldest `as_of`. This makes freshness and tier checks conservative.
+- The selector applies to `coverage`, `is_covered`, `coverage_status`,
+  `coverage_bps`, `is_covered_at`, `historical_coverage_bps` and
+  `get_coverage_snapshot`. Historical aggregate queries require every included
+  report to satisfy the same posting-ledger age bound.
+- `set_aggregation_strategy` requires the asset to be listed; an unlisted
+  address fails with `AssetNotListed`. The setting is stored per asset, so
+  aliases follow the successor asset like other coverage queries.
+
 ## Coverage insights
 
 - Covered vault `health_score() -> Option<u32>` is informational. Cap coverage at 10,000 bps and weight by source assurance (auditor 100%, issuer 80%, transcribed 60%), rounding down. Return None for missing, future-dated or stale supply or reserve observations, nonpositive supply or negative reserves. This never authorizes withdrawals.

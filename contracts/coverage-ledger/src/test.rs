@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::*;
-use plimsoll_types::CoverageStatus;
+use plimsoll_types::{AggregationStrategy, CoverageStatus, CoveredInfo};
 use plimsoll_types::ReporterEntry;
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
@@ -5034,5 +5034,118 @@ fn non_zero_hashes_with_single_set_byte_are_accepted() {
             .unwrap()
             .doc_hash,
         non_zero
+    );
+}
+
+// ---- aggregation strategies (#299) ---------------------------------------
+
+fn strategy_fixture() -> Fixture {
+    let f = listed();
+    supply(&f, 100 * UNIT);
+    let second_auditor = add_reporter(&f, Role::Auditor);
+    post(&f, &f.issuer, 60 * UNIT, T0);
+    post(&f, &f.transcriber, 80 * UNIT, T0);
+    post(&f, &f.auditor, 100 * UNIT, T0);
+    post(&f, &second_auditor, 200 * UNIT, T0);
+    f
+}
+
+#[test]
+fn aggregation_strategy_defaults_to_freshest() {
+    let f = strategy_fixture();
+    assert_eq!(
+        f.ledger.aggregation_strategy(&f.sac),
+        AggregationStrategy::Freshest
+    );
+    let c = f.ledger.coverage(&f.sac, &Tier::Transcribed).unwrap();
+    assert_eq!(c.bps, 10_000);
+    assert_eq!(c.reserves, 100 * UNIT);
+}
+
+#[test]
+fn aggregation_median_mean_min_change_coverage() {
+    let f = strategy_fixture();
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
+    assert_eq!(
+        f.ledger.aggregation_strategy(&f.sac),
+        AggregationStrategy::Median
+    );
+    let c = f.ledger.coverage(&f.sac, &Tier::Transcribed).unwrap();
+    assert_eq!(c.bps, 9_000);
+    assert_eq!(c.reserves, 90 * UNIT);
+    assert_eq!(c.tier, Tier::Transcribed);
+    assert_eq!(c.report_as_of, T0);
+    assert!(f
+        .ledger
+        .is_covered(&f.sac, &9_000, &DAY, &Tier::Transcribed));
+    assert!(!f
+        .ledger
+        .is_covered(&f.sac, &9_001, &DAY, &Tier::Transcribed));
+    assert_eq!(
+        f.ledger
+            .coverage_status(&f.sac, &9_000, &DAY, &Tier::Transcribed),
+        CoverageStatus::Covered(CoveredInfo { bps: 9_000 })
+    );
+    assert_eq!(f.ledger.coverage_bps(&f.sac, &DAY), Some(9_000));
+
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Mean);
+    let c = f.ledger.coverage(&f.sac, &Tier::Transcribed).unwrap();
+    assert_eq!(c.bps, 11_000);
+    assert_eq!(c.reserves, 110 * UNIT);
+
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Min);
+    let c = f.ledger.coverage(&f.sac, &Tier::Transcribed).unwrap();
+    assert_eq!(c.bps, 6_000);
+    assert_eq!(c.reserves, 60 * UNIT);
+
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Freshest);
+    let c = f.ledger.coverage(&f.sac, &Tier::Transcribed).unwrap();
+    assert_eq!(c.bps, 10_000);
+}
+
+#[test]
+fn aggregation_applies_to_historical_views() {
+    let f = strategy_fixture();
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
+    assert!(f
+        .ledger
+        .is_covered_at(&f.sac, &9_000, &DAY, &Tier::Transcribed, 1_000));
+    assert_eq!(
+        f.ledger.historical_coverage_bps(&f.sac, &10, &1_000),
+        Some(9_000)
+    );
+    let snapshot = f.ledger.get_coverage_snapshot(&f.sac, &1_000).unwrap();
+    assert_eq!(snapshot.bps, 9_000);
+    assert_eq!(snapshot.reserves, 90 * UNIT);
+}
+
+#[test]
+fn set_aggregation_strategy_emits_event_and_requires_listing() {
+    let f = listed();
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Mean);
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "aggregation_strategy_set")
+    );
+    assert_eq!(
+        u32::try_from_val(
+            &f.env,
+            &data.get(Symbol::new(&f.env, "strategy")).unwrap()
+        )
+        .unwrap(),
+        2
+    );
+    let unlisted = Address::generate(&f.env);
+    assert_eq!(
+        f.ledger
+            .try_set_aggregation_strategy(&unlisted, &AggregationStrategy::Min),
+        Err(Ok(LedgerError::AssetNotListed.into()))
     );
 }
