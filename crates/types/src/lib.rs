@@ -100,6 +100,23 @@ impl Tier {
     pub const ALL_DESC: [Tier; 3] = [Tier::AuditorSigned, Tier::IssuerSigned, Tier::Transcribed];
 }
 
+/// How `coverage-ledger.coverage` combines the counting reserve reports of an
+/// asset.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AggregationStrategy {
+    /// Use the single freshest counting report. The default, and the rule the
+    /// ledger shipped with.
+    Freshest = 0,
+    /// Use the median reported reserve amount across counting reports.
+    Median = 1,
+    /// Use the arithmetic mean of the counting reserve amounts.
+    Mean = 2,
+    /// Use the lowest counting reserve amount (the most conservative).
+    Min = 3,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {

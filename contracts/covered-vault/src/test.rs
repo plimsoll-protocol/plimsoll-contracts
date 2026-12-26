@@ -757,3 +757,90 @@ fn health_discounts_issuer_and_caps_surplus() {
         .with_mut(|ledger| ledger.timestamp += DAY + 1);
     assert_eq!(f.vault.health_score(), None);
 }
+
+// ---- coverage floor and at-risk marker (#284) -----------------------------
+
+#[test]
+fn coverage_floor_defaults_to_min_bps_and_is_configurable() {
+    let f = setup();
+    assert_eq!(f.vault.coverage_floor_bps(), 10_000);
+    f.vault.set_coverage_floor(&11_000u32);
+    assert_eq!(f.vault.coverage_floor_bps(), 11_000);
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
+    assert_eq!(topics.len(), 1);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "coverage_floor_updated")
+    );
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    assert_eq!(
+        u32::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "old_floor_bps")).unwrap())
+            .unwrap(),
+        10_000
+    );
+    assert_eq!(
+        u32::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "new_floor_bps")).unwrap())
+            .unwrap(),
+        11_000
+    );
+}
+
+#[test]
+fn set_coverage_floor_rejects_zero() {
+    let f = setup();
+    assert_eq!(
+        f.vault.try_set_coverage_floor(&0u32),
+        Err(Ok(VaultError::InvalidCoverageFloor.into()))
+    );
+    assert_eq!(f.vault.coverage_floor_bps(), 10_000);
+}
+
+#[test]
+fn sync_at_risk_marks_and_recovers_the_asset() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    assert!(!f.vault.is_at_risk());
+
+    // A floor above current coverage marks the asset at-risk.
+    f.vault.set_coverage_floor(&10_500u32);
+    assert!(f.vault.sync_at_risk());
+    assert!(f.vault.is_at_risk());
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let (topics, data) = decode_event(&f.env, events.events().last().unwrap());
+    let expected_topics: Vec<Val> = (
+        Symbol::new(&f.env, "asset_at_risk"),
+        f.sac.clone(),
+    )
+        .into_val(&f.env);
+    assert_eq!(topics, expected_topics);
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    assert_eq!(
+        u32::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "bps")).unwrap()).unwrap(),
+        10_000
+    );
+
+    // Staying below the floor is idempotent: state and marker stay at-risk.
+    assert!(f.vault.sync_at_risk());
+    assert!(f.vault.is_at_risk());
+
+    // Lowering the floor below coverage clears the marker.
+    f.vault.set_coverage_floor(&9_000u32);
+    assert!(!f.vault.sync_at_risk());
+    assert!(!f.vault.is_at_risk());
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let (topics, _) = decode_event(&f.env, events.events().last().unwrap());
+    let expected_topics: Vec<Val> = (
+        Symbol::new(&f.env, "asset_recovered"),
+        f.sac.clone(),
+    )
+        .into_val(&f.env);
+    assert_eq!(topics, expected_topics);
+}
+
+#[test]
+fn asset_without_figures_is_marked_at_risk() {
+    let f = setup();
+    assert!(f.vault.sync_at_risk());
+    assert!(f.vault.is_at_risk());
+}

@@ -50,6 +50,46 @@
         "<account>"
       ],
       "data": {}
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
+      "data": {
+        "new_floor_bps": 10500,
+        "old_floor_bps": 10000
+      }
+    },
+    {
+      "name": "asset_at_risk",
+      "topics": [
+        "asset_at_risk",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000
+      }
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
+      "data": {
+        "new_floor_bps": 9000,
+        "old_floor_bps": 10500
+      }
+    },
+    {
+      "name": "asset_recovered",
+      "topics": [
+        "asset_recovered",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000
+      }
     }
   ]
 }

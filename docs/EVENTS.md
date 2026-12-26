@@ -556,6 +556,87 @@ new admin address.
 
 No data map. Raised by `accept_admin` when the proposed admin accepts the role.
 
+## Additional coverage-ledger events (issue #299)
+
+### `aggregation_strategy_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `aggregation_strategy_set` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `strategy` | `u32` (`0` Freshest, `1` Median, `2` Mean, `3` Min) |
+
+Raised by `coverage-ledger.set_aggregation_strategy`, which requires the admin
+and a listed asset. It changes how `coverage` combines counting reports for
+that asset; `Freshest` is the default and preserves the original behaviour.
+
+## Additional reporter-registry events (issue #296)
+
+### `reporter_endorsed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_endorsed` | `Symbol` |
+| topic 1 | `applicant` | `Address` (account) |
+| topic 2 | `endorser` | `Address` (account) |
+| data | `endorsement_count` | `u32` (valid endorsements after this call) |
+
+Raised by `endorse` when a registered reporter vouches for a pending applicant.
+
+### `endorsement_withdrawn`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `endorsement_withdrawn` | `Symbol` |
+| topic 1 | `applicant` | `Address` (account) |
+| topic 2 | `endorser` | `Address` (account) |
+| data | `endorsement_count` | `u32` (valid endorsements after this call) |
+
+Raised by `withdraw_endorsement` when an endorser removes their vouch.
+
+### `endorsement_threshold_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `endorsement_threshold_set` | `Symbol` |
+| topic 1 | `threshold` | `u32` |
+
+Raised by `set_endorsement_threshold`; `0` disables the confirmation
+requirement.
+
+## Additional covered-vault events (issue #284)
+
+### `coverage_floor_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `coverage_floor_updated` | `Symbol` |
+| data | `old_floor_bps` | `u32` |
+| data | `new_floor_bps` | `u32` |
+
+Raised by `set_coverage_floor`.
+
+### `asset_at_risk`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_at_risk` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` (coverage when the asset was marked) |
+
+Raised by `sync_at_risk` on the transition from healthy to at-risk: current
+coverage is below the configured floor, or no figure exists.
+
+### `asset_recovered`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_recovered` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` (coverage when the asset recovered) |
+
+Raised by `sync_at_risk` on the transition from at-risk back to healthy.
+
 ## Reading these events
 
 Soroban RPC serves roughly the last seven days of events, so an indexer cannot

@@ -19,7 +19,7 @@ extern crate std;
 
 use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
 use covered_vault::{CoveredVault, CoveredVaultClient};
-use plimsoll_types::{Role, Tier};
+use plimsoll_types::{AggregationStrategy, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
@@ -337,6 +337,10 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     events.extend(take(&f.env, &f.ledger_id));
 
     f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger
         .batch_delist(&soroban_sdk::vec![&f.env, f.sac.clone()]);
     events.extend(take(&f.env, &f.ledger_id));
 
@@ -373,6 +377,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "native_supply_enabled",
         "paused",
         "unpaused",
+        "aggregation_strategy_set",
         "admin_transferred",
         "upgrade_proposed",
         "upgrade_cancelled",
@@ -448,6 +453,15 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.accept_admin();
     events.extend(take(&f.env, &vault_id));
 
+    vault.set_coverage_floor(&10_500u32);
+    events.extend(take(&f.env, &vault_id));
+    vault.sync_at_risk();
+    events.extend(take(&f.env, &vault_id));
+    vault.set_coverage_floor(&9_000u32);
+    events.extend(take(&f.env, &vault_id));
+    vault.sync_at_risk();
+    events.extend(take(&f.env, &vault_id));
+
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "deposited",
@@ -455,6 +469,9 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         "withdrawn",
         "vault_admin_proposed",
         "vault_admin_transferred",
+        "coverage_floor_updated",
+        "asset_at_risk",
+        "asset_recovered",
     ] {
         assert!(
             names.contains(&expected),

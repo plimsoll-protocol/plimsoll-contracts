@@ -8,9 +8,9 @@ mod pagination;
 use plimsoll_types::PROTOCOL_VERSION;
 use plimsoll_types::{
     attestation::encode_coverage_attestation, coverage_bps, coverage_bps as compute_bps,
-    AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade, RegistryClient,
-    ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier, DAY_IN_LEDGERS,
-    INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
+    AggregationStrategy, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
+    RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier,
+    DAY_IN_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
     PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
@@ -118,6 +118,9 @@ enum DataKey {
     /// Shortest `doc_uri` `post_reserve` accepts. Absent means
     /// `DEFAULT_MIN_DOC_URI_LEN`.
     MinDocUriLen,
+    /// How `coverage` combines counting reports for an asset. Absent means
+    /// `AggregationStrategy::Freshest`.
+    Aggregation(Address),
 }
 
 #[contracterror]
@@ -301,6 +304,14 @@ pub struct AssetAliased {
     pub old: Address,
     #[topic]
     pub new: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AggregationStrategySet {
+    #[topic]
+    pub sac: Address,
+    pub strategy: AggregationStrategy,
 }
 
 #[contract]
@@ -737,6 +748,210 @@ fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport
         }
     }
     pick_counting(env, sac, candidates)
+}
+
+/// Every counting report at `min_tier` or stronger that is not disputed.
+fn counting_reports_at(env: &Env, sac: &Address, min_tier: Tier) -> Vec<ReserveReport> {
+    let registry = RegistryClient::new(env, &registry(env));
+    let mut out = Vec::new(env);
+    for tier in Tier::ALL_DESC {
+        if tier >= min_tier {
+            for report in reports_at(env, sac, tier).iter() {
+                if counts(env, &registry, sac, &report) && !is_disputed(env, sac, &report) {
+                    out.push_back(report);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every counting, non-disputed report at or above `min_tier` whose current
+/// version was posted at or before `as_of_ledger`.
+fn counting_reports_as_of(
+    env: &Env,
+    sac: &Address,
+    min_tier: Tier,
+    as_of_ledger: u32,
+    peek_only: bool,
+) -> Vec<ReserveReport> {
+    let registry = RegistryClient::new(env, &registry(env));
+    let mut out = Vec::new(env);
+    for tier in Tier::ALL_DESC {
+        if tier >= min_tier {
+            let at_tier = gather_reports_at_ledger(env, sac, tier, as_of_ledger, peek_only);
+            for report in at_tier.iter() {
+                if counts(env, &registry, sac, &report) && !is_disputed(env, sac, &report) {
+                    out.push_back(report);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The configured aggregation strategy for `sac`, defaulting to `Freshest`.
+fn configured_aggregation(env: &Env, sac: &Address) -> AggregationStrategy {
+    let key = DataKey::Aggregation(sac.clone());
+    let strategy = env
+        .storage()
+        .persistent()
+        .get::<_, AggregationStrategy>(&key);
+    if strategy.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    strategy.unwrap_or(AggregationStrategy::Freshest)
+}
+
+/// The reserve figure an aggregation yields, with the weakest tier and the
+/// oldest `as_of` among the reports that produced it.
+struct AggregatedReserve {
+    amount: i128,
+    tier: Tier,
+    report_as_of: u64,
+}
+
+/// Arithmetic mean of non-negative reserve amounts without overflowing the
+/// running sum: split each amount into quotient and remainder over `count`.
+fn mean_reserve(reports: &Vec<ReserveReport>) -> i128 {
+    let count = reports.len() as i128;
+    let mut whole = 0i128;
+    let mut remainder = 0i128;
+    for report in reports.iter() {
+        whole += report.amount / count;
+        remainder += report.amount % count;
+    }
+    whole + remainder / count
+}
+
+/// Median of the reserve amounts. The ledger caps the tier indexes at
+/// `MAX_REPORTERS_PER_TIER = 4`, so at most 12 reports can be counting; the
+/// fixed buffer leaves room for legacy and future cap increases.
+fn median_reserve(reports: &Vec<ReserveReport>) -> i128 {
+    let mut values = [0i128; 16];
+    let mut len = 0usize;
+    for report in reports.iter() {
+        if len < values.len() {
+            values[len] = report.amount;
+            len += 1;
+        }
+    }
+    for i in 1..len {
+        let key = values[i];
+        let mut j = i;
+        while j > 0 && values[j - 1] > key {
+            values[j] = values[j - 1];
+            j -= 1;
+        }
+        values[j] = key;
+    }
+    if len % 2 == 1 {
+        values[len / 2]
+    } else {
+        let low = values[len / 2 - 1];
+        let high = values[len / 2];
+        low / 2 + high / 2 + (low % 2 + high % 2) / 2
+    }
+}
+
+/// Combine the counting reports according to `strategy`. Returns `None` when
+/// there is no report to combine.
+fn aggregate_reserves(
+    reports: &Vec<ReserveReport>,
+    strategy: AggregationStrategy,
+) -> Option<AggregatedReserve> {
+    if reports.is_empty() {
+        return None;
+    }
+    if strategy == AggregationStrategy::Freshest {
+        let mut best: Option<ReserveReport> = None;
+        for report in reports.iter() {
+            best = Some(match best {
+                None => report,
+                Some(current) => {
+                    if report.as_of > current.as_of
+                        || (report.as_of == current.as_of && report.tier > current.tier)
+                    {
+                        report
+                    } else {
+                        current
+                    }
+                }
+            });
+        }
+        let report = best?;
+        return Some(AggregatedReserve {
+            amount: report.amount,
+            tier: report.tier,
+            report_as_of: report.as_of,
+        });
+    }
+    let mut tier = Tier::AuditorSigned;
+    let mut report_as_of = u64::MAX;
+    let mut first = true;
+    for report in reports.iter() {
+        if first || report.tier < tier {
+            tier = report.tier;
+        }
+        if first || report.as_of < report_as_of {
+            report_as_of = report.as_of;
+        }
+        first = false;
+    }
+    let amount = match strategy {
+        AggregationStrategy::Min => {
+            let mut min = i128::MAX;
+            for report in reports.iter() {
+                if report.amount < min {
+                    min = report.amount;
+                }
+            }
+            min
+        }
+        AggregationStrategy::Mean => mean_reserve(reports),
+        AggregationStrategy::Median => median_reserve(reports),
+        AggregationStrategy::Freshest => unreachable!(),
+    };
+    Some(AggregatedReserve {
+        amount,
+        tier,
+        report_as_of,
+    })
+}
+
+fn coverage_with_aggregate(supply: &SupplyFigure, reserve: &AggregatedReserve) -> Coverage {
+    Coverage {
+        bps: coverage_bps(reserve.amount, supply.amount),
+        supply: supply.amount,
+        reserves: reserve.amount,
+        tier: reserve.tier,
+        supply_ledger: supply.ledger,
+        supply_timestamp: supply.timestamp,
+        report_as_of: reserve.report_as_of,
+    }
+}
+
+/// The reserve figure for `sac` at `as_of_ledger` under `strategy`.
+fn reserve_at_ledger(
+    env: &Env,
+    sac: &Address,
+    min_tier: Tier,
+    as_of_ledger: u32,
+    strategy: AggregationStrategy,
+    peek_only: bool,
+) -> Option<AggregatedReserve> {
+    if strategy == AggregationStrategy::Freshest {
+        let report = best_report_as_of(env, sac, min_tier, as_of_ledger, peek_only)?;
+        return Some(AggregatedReserve {
+            amount: report.amount,
+            tier: report.tier,
+            report_as_of: report.as_of,
+        });
+    }
+    let reports = counting_reports_as_of(env, sac, min_tier, as_of_ledger, peek_only);
+    aggregate_reserves(&reports, strategy)
 }
 
 /// The distinct reporters that hold a stored report for `sac`, strongest tier
@@ -1755,8 +1970,35 @@ impl CoverageLedger {
         let resolved = read_persistent::<Address>(&env, &DataKey::Alias(sac.clone()))
             .unwrap_or_else(|| sac.clone());
         let supply = effective_supply(&env, &resolved)?;
-        let report = best_report(&env, &resolved, min_tier)?;
-        Some(coverage_of(&supply, &report))
+        let strategy = configured_aggregation(&env, &resolved);
+        if strategy == AggregationStrategy::Freshest {
+            let report = best_report(&env, &resolved, min_tier)?;
+            return Some(coverage_of(&supply, &report));
+        }
+        let reports = counting_reports_at(&env, &resolved, min_tier);
+        let reserve = aggregate_reserves(&reports, strategy)?;
+        Some(coverage_with_aggregate(&supply, &reserve))
+    }
+
+    /// Choose how `coverage`, `is_covered`, `coverage_status` and the
+    /// `coverage_bps` view combine the counting reports of `sac`.
+    ///
+    /// The default is `Freshest`. `Median`, `Mean` and `Min` combine every
+    /// counting, non-disputed report at or above `min_tier`; the result
+    /// carries the weakest tier and the oldest `as_of` among those reports so
+    /// freshness and tier checks stay conservative.
+    pub fn set_aggregation_strategy(env: Env, sac: Address, strategy: AggregationStrategy) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &sac);
+        write_persistent(&env, &DataKey::Aggregation(sac.clone()), &strategy);
+        bump_instance(&env);
+        AggregationStrategySet { sac, strategy }.publish(&env);
+    }
+
+    /// The aggregation strategy configured for `sac`, or `Freshest` when the
+    /// asset has never had one set.
+    pub fn aggregation_strategy(env: Env, sac: Address) -> AggregationStrategy {
+        configured_aggregation(&env, &sac)
     }
 
     /// Return `true` when both the supply snapshot and the chosen report are at
@@ -1836,7 +2078,15 @@ impl CoverageLedger {
             Some(supply) => supply,
             None => return false,
         };
-        let report = match best_report_at_ledger(&env, &resolved, min_tier, as_of_ledger) {
+        let strategy = configured_aggregation(&env, &resolved);
+        let report = match reserve_at_ledger(
+            &env,
+            &resolved,
+            min_tier,
+            as_of_ledger,
+            strategy,
+            false,
+        ) {
             Some(report) => report,
             None => return false,
         };
@@ -1844,7 +2094,7 @@ impl CoverageLedger {
         let as_of_timestamp = env.ledger().timestamp().saturating_sub(elapsed);
         let age = as_of_timestamp
             .saturating_sub(supply.timestamp)
-            .max(as_of_timestamp.saturating_sub(report.as_of));
+            .max(as_of_timestamp.saturating_sub(report.report_as_of));
         age <= max_age && coverage_bps(report.amount, supply.amount) >= min_bps
     }
 
@@ -1875,24 +2125,53 @@ impl CoverageLedger {
         let resolved = read_persistent::<Address>(&env, &DataKey::Alias(asset.clone()))
             .unwrap_or_else(|| asset.clone());
         let supply = posted_supply_at_ledger(&env, &resolved, as_of_ledger, false)?;
-        let report = best_report_at_ledger(&env, &resolved, Tier::Transcribed, as_of_ledger)?;
         let supply_posted =
             read_persistent::<u32>(&env, &DataKey::SupplyPostedLedger(resolved.clone()))
                 .unwrap_or(current_ledger);
-        let report_posted = read_persistent::<u32>(
-            &env,
-            &DataKey::ReportPostedLedger(resolved.clone(), report.tier, report.reporter.clone()),
-        )
-        .unwrap_or(current_ledger);
-        // Both figures are read at the same ledger, so the age of each is the
-        // distance from that ledger to when it was posted. A figure posted
-        // after `as_of_ledger` was already excluded above.
-        if as_of_ledger.saturating_sub(supply_posted) > max_age
-            || as_of_ledger.saturating_sub(report_posted) > max_age
-        {
+        if as_of_ledger.saturating_sub(supply_posted) > max_age {
             return None;
         }
-        Some(u128::from(coverage_bps(report.amount, supply.amount)))
+        let strategy = configured_aggregation(&env, &resolved);
+        let reserve = if strategy == AggregationStrategy::Freshest {
+            let report = best_report_at_ledger(&env, &resolved, Tier::Transcribed, as_of_ledger)?;
+            let report_posted = read_persistent::<u32>(
+                &env,
+                &DataKey::ReportPostedLedger(
+                    resolved.clone(),
+                    report.tier,
+                    report.reporter.clone(),
+                ),
+            )
+            .unwrap_or(current_ledger);
+            if as_of_ledger.saturating_sub(report_posted) > max_age {
+                return None;
+            }
+            AggregatedReserve {
+                amount: report.amount,
+                tier: report.tier,
+                report_as_of: report.as_of,
+            }
+        } else {
+            let reports =
+                counting_reports_as_of(&env, &resolved, Tier::Transcribed, as_of_ledger, false);
+            let reserve = aggregate_reserves(&reports, strategy)?;
+            for report in reports.iter() {
+                let posted = read_persistent::<u32>(
+                    &env,
+                    &DataKey::ReportPostedLedger(
+                        resolved.clone(),
+                        report.tier,
+                        report.reporter.clone(),
+                    ),
+                )
+                .unwrap_or(current_ledger);
+                if as_of_ledger.saturating_sub(posted) > max_age {
+                    return None;
+                }
+            }
+            reserve
+        };
+        Some(u128::from(coverage_bps(reserve.amount, supply.amount)))
     }
 
     /// The coverage `coverage` reported at ledger `as_of_ledger`, from the
@@ -1917,8 +2196,16 @@ impl CoverageLedger {
         }
         let resolved = peek::<Address>(&env, &DataKey::Alias(sac.clone())).unwrap_or(sac);
         let supply = posted_supply_at_ledger(&env, &resolved, as_of_ledger, true)?;
-        let report = best_report_as_of(&env, &resolved, Tier::Transcribed, as_of_ledger, true)?;
-        Some(coverage_of(&supply, &report))
+        let strategy = configured_aggregation(&env, &resolved);
+        let reserve = reserve_at_ledger(
+            &env,
+            &resolved,
+            Tier::Transcribed,
+            as_of_ledger,
+            strategy,
+            true,
+        )?;
+        Some(coverage_with_aggregate(&supply, &reserve))
     }
 
     /// `coverage` with the reason attached, in one call. Precedence: paused,
@@ -2012,13 +2299,21 @@ impl CoverageLedger {
     /// the same scale as `Coverage::bps` but widened to `u128`.
     pub fn coverage_bps(env: Env, sac: Address, max_age: u64) -> Option<u128> {
         let supply = read_persistent::<SupplySnapshot>(&env, &DataKey::Supply(sac.clone()))?;
-        let report = best_report(&env, &sac, Tier::Transcribed)?;
+        let strategy = configured_aggregation(&env, &sac);
+        let (amount, report_as_of) = if strategy == AggregationStrategy::Freshest {
+            let report = best_report(&env, &sac, Tier::Transcribed)?;
+            (report.amount, report.as_of)
+        } else {
+            let reports = counting_reports_at(&env, &sac, Tier::Transcribed);
+            let reserve = aggregate_reserves(&reports, strategy)?;
+            (reserve.amount, reserve.report_as_of)
+        };
         let now = env.ledger().timestamp();
         let fresh = |t: u64| now.saturating_sub(t) <= max_age;
-        if !fresh(supply.timestamp) || !fresh(report.as_of) {
+        if !fresh(supply.timestamp) || !fresh(report_as_of) {
             return None;
         }
-        Some(compute_bps(report.amount, supply.amount) as u128)
+        Some(compute_bps(amount, supply.amount) as u128)
     }
 
     /// Freeze the report identified by `(sac, as_of)` for the configured

@@ -1631,3 +1631,153 @@ fn reporter_contact_clears_on_request_and_revocation() {
     client.revoke(&who);
     assert_eq!(client.contact(&who), None);
 }
+
+// ---- reporter endorsements (#296) -----------------------------------------
+
+fn pending_applicant(env: &Env, client: &ReporterRegistryClient<'static>) -> Address {
+    let who = Address::generate(env);
+    client.register_reporter(
+        &who,
+        &Role::Auditor,
+        &String::from_str(env, "Applicant"),
+        &1_000,
+    );
+    who
+}
+
+#[test]
+fn endorse_records_vouches_and_threshold_gates_confirmation() {
+    let (env, _admin, client) = setup();
+    let applicant = pending_applicant(&env, &client);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    client.set_reporter(&first, &Role::Auditor, &String::from_str(&env, "first"));
+    client.set_reporter(
+        &second,
+        &Role::Transcriber,
+        &String::from_str(&env, "second"),
+    );
+    assert_eq!(client.endorsement_threshold(), 0);
+    client.set_endorsement_threshold(&2);
+    assert_eq!(client.endorsement_threshold(), 2);
+
+    assert_eq!(client.endorse(&first, &applicant), 1);
+    assert_eq!(client.endorse(&second, &applicant), 2);
+    assert_eq!(client.endorsement_count(&applicant), 2);
+    assert_eq!(
+        client.endorsements_of(&applicant),
+        Vec::from_array(&env, [first, second])
+    );
+
+    client.confirm_registration(&applicant);
+    assert_eq!(client.role_of(&applicant), Some(Role::Auditor));
+    assert_eq!(client.get_pending_reporter(&applicant), None);
+}
+
+#[test]
+fn confirmation_requires_threshold_endorsements() {
+    let (env, _admin, client) = setup();
+    client.set_endorsement_threshold(&1);
+    let applicant = pending_applicant(&env, &client);
+    assert_eq!(
+        client.try_confirm_registration(&applicant),
+        Err(Ok(RegistryError::InsufficientEndorsements.into()))
+    );
+    assert_eq!(client.role_of(&applicant), None);
+}
+
+#[test]
+fn endorse_rejects_self_unregistered_duplicate_and_non_pending() {
+    let (env, _admin, client) = setup();
+    let applicant = pending_applicant(&env, &client);
+    let endorser = Address::generate(&env);
+    client.set_reporter(&endorser, &Role::Auditor, &String::from_str(&env, "endorser"));
+    assert_eq!(
+        client.try_endorse(&endorser, &endorser),
+        Err(Ok(RegistryError::SelfEndorsement.into()))
+    );
+    let stranger = Address::generate(&env);
+    assert_eq!(
+        client.try_endorse(&stranger, &applicant),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+    let not_pending = Address::generate(&env);
+    assert_eq!(
+        client.try_endorse(&endorser, &not_pending),
+        Err(Ok(RegistryError::PendingRegistrationNotFound.into()))
+    );
+    client.endorse(&endorser, &applicant);
+    assert_eq!(
+        client.try_endorse(&endorser, &applicant),
+        Err(Ok(RegistryError::AlreadyEndorsed.into()))
+    );
+}
+
+#[test]
+fn endorse_rejects_expired_pending_registration() {
+    let (env, _admin, client) = setup();
+    let endorser = Address::generate(&env);
+    client.set_reporter(&endorser, &Role::Auditor, &String::from_str(&env, "endorser"));
+    env.ledger().set_sequence_number(100);
+    let applicant = Address::generate(&env);
+    client.register_reporter(
+        &applicant,
+        &Role::Auditor,
+        &String::from_str(&env, "Applicant"),
+        &10,
+    );
+    env.ledger().set_sequence_number(111);
+    assert_eq!(
+        client.try_endorse(&endorser, &applicant),
+        Err(Ok(RegistryError::RegistrationExpired.into()))
+    );
+}
+
+#[test]
+fn withdraw_endorsement_removes_vote() {
+    let (env, _admin, client) = setup();
+    let applicant = pending_applicant(&env, &client);
+    let endorser = Address::generate(&env);
+    client.set_reporter(&endorser, &Role::Auditor, &String::from_str(&env, "endorser"));
+    assert_eq!(client.endorse(&endorser, &applicant), 1);
+    assert_eq!(client.withdraw_endorsement(&endorser, &applicant), 0);
+    assert_eq!(client.endorsement_count(&applicant), 0);
+    assert_eq!(
+        client.try_withdraw_endorsement(&endorser, &applicant),
+        Err(Ok(RegistryError::EndorsementNotFound.into()))
+    );
+}
+
+#[test]
+fn too_many_endorsements_are_rejected() {
+    let (env, _admin, client) = setup();
+    let applicant = pending_applicant(&env, &client);
+    let mut endorsers = Vec::new(&env);
+    for _ in 0..17u32 {
+        let who = Address::generate(&env);
+        client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "e"));
+        endorsers.push_back(who);
+    }
+    for i in 0..16u32 {
+        let who = endorsers.get(i).unwrap();
+        client.endorse(&who, &applicant);
+    }
+    let last = endorsers.get(16).unwrap();
+    assert_eq!(
+        client.try_endorse(&last, &applicant),
+        Err(Ok(RegistryError::TooManyEndorsements.into()))
+    );
+}
+
+#[test]
+fn revoked_endorser_stops_counting() {
+    let (env, _admin, client) = setup();
+    let applicant = pending_applicant(&env, &client);
+    let endorser = Address::generate(&env);
+    client.set_reporter(&endorser, &Role::Auditor, &String::from_str(&env, "endorser"));
+    client.endorse(&endorser, &applicant);
+    assert_eq!(client.endorsement_count(&applicant), 1);
+    client.revoke(&endorser);
+    assert_eq!(client.endorsement_count(&applicant), 0);
+    assert_eq!(client.endorsements_of(&applicant).len(), 0);
+}
