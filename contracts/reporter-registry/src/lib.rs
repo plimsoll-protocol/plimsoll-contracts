@@ -110,6 +110,8 @@ pub enum RegistryError {
     RegistrationExpired = 16,
     TooManyTags = 17,
     UntrustedLedger = 18,
+    TransferToAlreadyRegisteredReporter = 19,
+    SelfTransfer = 20,
 }
 
 #[contractevent]
@@ -178,6 +180,16 @@ pub struct ReporterMetadataHashSet {
 pub struct ReporterRevoked {
     #[topic]
     pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterIdentityTransferred {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub stake: i128,
 }
 
 #[contractevent]
@@ -444,6 +456,23 @@ fn read_stake(env: &Env, reporter: &Address) -> i128 {
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     stake.unwrap_or(0)
+}
+
+/// Move a persistent entry from one key to another, leaving the target
+/// untouched when the source holds nothing. `V` is the stored type, so the
+/// value round-trips without the caller naming it at each call site.
+fn move_entry<K, V>(env: &Env, from: &K, to: &K)
+where
+    K: soroban_sdk::IntoVal<Env, soroban_sdk::Val> + Clone,
+    V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val> + soroban_sdk::IntoVal<Env, soroban_sdk::Val>,
+{
+    if let Some(value) = env.storage().persistent().get::<K, V>(from) {
+        env.storage().persistent().remove(from);
+        env.storage().persistent().set(to, &value);
+        env.storage()
+            .persistent()
+            .extend_ttl(to, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
 }
 
 fn add_to_category(env: &Env, tag: &Symbol, reporter: &Address) {
@@ -803,6 +832,134 @@ impl ReporterRegistry {
         admin(&env).require_auth();
         require_registered(&env, &reporter);
         deregister_one(&env, reporter);
+    }
+
+    /// Move a reporter's registration, and every piece of state keyed to it,
+    /// from one address to another. Used when a reporter rotates keys: the
+    /// registration keeps its `added_at`, stake, score and tags, so no
+    /// standing is lost.
+    ///
+    /// Both addresses must authorise the call, as `transfer_admin` does: `from`
+    /// because the registration and its stake are theirs to move, and `to`
+    /// because the stake and any slashing exposure that comes with it must not
+    /// be forced onto an unwilling address.
+    ///
+    /// # Arguments
+    /// * `from` - the registered address to move the identity off
+    /// * `to` - the address to move it to
+    ///
+    /// # Errors
+    /// * [`RegistryError::ReporterNotFound`] when `from` is not registered
+    /// * [`RegistryError::SelfTransfer`] when `from` == `to`
+    /// * [`RegistryError::TransferToAlreadyRegisteredReporter`] when `to` is
+    ///   already registered
+    ///
+    /// # Events
+    /// * [`ReporterIdentityTransferred`] on success
+    pub fn transfer_identity(env: Env, from: Address, to: Address) {
+        // Checked before the auth calls: `require_auth` on one address twice
+        // in a row is itself an invalid auth context, which would mask the
+        // real reason the call is refused.
+        if from == to {
+            panic_with_error!(&env, RegistryError::SelfTransfer);
+        }
+        from.require_auth();
+        to.require_auth();
+        require_registered(&env, &from);
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Reporter(to.clone()))
+        {
+            panic_with_error!(&env, RegistryError::TransferToAlreadyRegisteredReporter);
+        }
+
+        // The registration itself, carrying `added_at` across so seniority is
+        // preserved.
+        let info: ReporterInfo = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Reporter(from.clone()))
+            .expect("require_registered checked the registration exists");
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Reporter(from.clone()));
+        env.storage()
+            .persistent()
+            .set(&DataKey::Reporter(to.clone()), &info);
+
+        // Tags move with the reporter, so the category reverse index has to be
+        // re-pointed one tag at a time.
+        if let Some(tags) = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<Symbol>>(&DataKey::Tags(from.clone()))
+        {
+            for tag in tags.iter() {
+                remove_from_category(&env, &tag, &from);
+                add_to_category(&env, &tag, &to);
+            }
+            env.storage()
+                .persistent()
+                .remove(&DataKey::Tags(from.clone()));
+            env.storage()
+                .persistent()
+                .set(&DataKey::Tags(to.clone()), &tags);
+        }
+
+        // Everything else keyed to the address, moved only when present so the
+        // target does not gain empty entries. `Metadata` is deliberately not
+        // moved: nothing in the contract writes it.
+        move_entry::<_, i128>(
+            &env,
+            &DataKey::Stake(from.clone()),
+            &DataKey::Stake(to.clone()),
+        );
+        move_entry::<_, i32>(
+            &env,
+            &DataKey::Score(from.clone()),
+            &DataKey::Score(to.clone()),
+        );
+        move_entry::<_, u64>(
+            &env,
+            &DataKey::Expiry(from.clone()),
+            &DataKey::Expiry(to.clone()),
+        );
+        move_entry::<_, Symbol>(
+            &env,
+            &DataKey::DisplayName(from.clone()),
+            &DataKey::DisplayName(to.clone()),
+        );
+        move_entry::<_, BytesN<32>>(
+            &env,
+            &DataKey::MetadataHash(from.clone()),
+            &DataKey::MetadataHash(to.clone()),
+        );
+        move_entry::<_, RegistryRole>(
+            &env,
+            &DataKey::AccessRole(from.clone()),
+            &DataKey::AccessRole(to.clone()),
+        );
+        move_entry::<_, String>(
+            &env,
+            &(soroban_sdk::symbol_short!("contact"), from.clone()),
+            &(soroban_sdk::symbol_short!("contact"), to.clone()),
+        );
+        // A half-finished registration on the old address is meaningless once
+        // the identity has moved.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::PendingReporter(from.clone()));
+
+        index_remove(&env, &from);
+        index_add(&env, &to);
+        bump_instance(&env);
+        let stake = env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::Stake(to.clone()))
+            .unwrap_or(0);
+        ReporterIdentityTransferred { from, to, stake }.publish(&env);
     }
 
     /// Revoke every reporter in `addresses` that is currently registered.

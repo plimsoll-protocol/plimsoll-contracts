@@ -117,6 +117,8 @@ entries today: every code below is covered.
 | 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
 | 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
 | 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
+| 19 | [`TransferToAlreadyRegisteredReporter`](#19-transfertoalreadyregisteredreporter) | | |
+| 20 | [`SelfTransfer`](#20-selftransfer) | | |
 | 10 | | [`StaleReport`](#10-stalereport) | |
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |

@@ -293,6 +293,7 @@ Decides who may speak. Holds no money.
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `reporter_revoked {reporter}` |
 | `batch_register(reporters: Vec<ReporterEntry>)` | admin | `()` | `InvalidName`, `EmptyBatch` | one `reporter_set {reporter} role, name` per entry |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `stake_changed {reporter} old_stake, new_stake` (if stake > 0), `reporter_revoked {reporter}` |
+| `transfer_identity(from: Address, to: Address)` | `from` + `to` | `()` | `ReporterNotFound`, `SelfTransfer`, `TransferToAlreadyRegisteredReporter` | `reporter_identity_transferred {from, to} stake` |
 | `top_up_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake` |
 | `reduce_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake` |
 | `stake_of(reporter: Address)` | — | `i128` | — | — |
@@ -399,14 +400,25 @@ records remain decodable. Soroban `Symbol` values are limited to 32 characters.
 
 Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
 `UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`,
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
-`InvalidMaxReporters = 8`, `EmptyBatch = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidQuorum = 6`, `DuplicateDispute = 7`, `DisputeAlreadyRejected = 8`,
-`HoldingPeriodElapsed = 9`.
-`UpgradeNotProposed = 3`, `UpgradeDelayNotElapsed = 4`, `InvalidMetadata = 5`,
-`InvalidConfirmWindow = 6`, `PendingRegistrationNotFound = 7`,
-`RegistrationExpired = 8`.
+`InsufficientStake = 5`, `InvalidStakeAmount = 6`, `InvalidMetadata = 7`,
+`InvalidMaxReporters = 8`, `EmptyBatch = 9`, `InvalidQuorum = 10`,
+`DuplicateDispute = 11`, `DisputeAlreadyRejected = 12`,
+`HoldingPeriodElapsed = 13`, `InvalidConfirmWindow = 14`,
+`PendingRegistrationNotFound = 15`, `RegistrationExpired = 16`,
+`TooManyTags = 17`, `UntrustedLedger = 18`,
+`TransferToAlreadyRegisteredReporter = 19`, `SelfTransfer = 20`.
+
+A reporter who rotates keys moves their registration with
+`transfer_identity(from, to)`. Both addresses must authorise it: `from`
+because the registration and its stake are theirs to move, and `to` because
+the stake, and the slashing exposure that comes with it, must not be forced
+onto an unwilling address. Everything keyed to the reporter moves across —
+role, name, `added_at`, stake, score, expiry, display name, metadata hash,
+contact URI, access role and category tags, with the category reverse index
+re-pointed — so no standing is lost. The source address is left unregistered
+and any half-finished registration on it is dropped. `from == to` is rejected
+with `SelfTransfer`, and a `to` that is already registered with
+`TransferToAlreadyRegisteredReporter`.
 
 Two-factor reporter activation splits onboarding into `register_reporter`
 (admin creates a `PendingReporter` entry expiring at `current_ledger +
