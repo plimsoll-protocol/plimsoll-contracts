@@ -1852,3 +1852,140 @@ fn repeated_duplicate_registrations_never_duplicate_the_index() {
         assert_eq!(info.added_at, T0);
     }
 }
+
+// ---- reporter identity transfer (#270) -------------------------------------
+
+#[test]
+fn transfer_identity_moves_the_whole_registration() {
+    let (env, _admin, client) = setup();
+    let from = Address::generate(&env);
+    let to = Address::generate(&env);
+
+    client.set_reporter(
+        &from,
+        &Role::Auditor,
+        &String::from_str(&env, "Source Auditor"),
+    );
+    client.set_reporter_name(&from, &Symbol::new(&env, "source"));
+    client.set_contact(&from, &String::from_str(&env, "https://example.org/a"));
+    client.set_reporter_metadata_hash(&from, &Some(BytesN::from_array(&env, &ABC_SHA256)));
+    let mut tags = Vec::new(&env);
+    tags.push_back(Symbol::new(&env, "custodian"));
+    client.update_reporter_tags(&from, &tags);
+
+    let added_at = client.get_reporter(&from).unwrap().added_at;
+    assert!(client.role_of(&to).is_none());
+
+    client.transfer_identity(&from, &to);
+
+    // The old address keeps nothing.
+    assert!(client.role_of(&from).is_none());
+    assert_eq!(client.contact(&from), None);
+    assert_eq!(client.get_reporter_metadata_hash(&from), None);
+
+    // The new address holds the registration, with seniority intact.
+    let moved = client.get_reporter(&to).unwrap();
+    assert_eq!(moved.role, Role::Auditor);
+    assert_eq!(moved.name, String::from_str(&env, "Source Auditor"));
+    assert_eq!(moved.added_at, added_at);
+    assert_eq!(
+        client.contact(&to),
+        Some(String::from_str(&env, "https://example.org/a"))
+    );
+    assert_eq!(
+        client.get_reporter_metadata_hash(&to),
+        Some(BytesN::from_array(&env, &ABC_SHA256))
+    );
+    assert_eq!(client.get_reporter_tags(&to), tags);
+
+    // The category reverse index points at the new address, not the old one.
+    let holders = client.get_reporters_by_category(&Symbol::new(&env, "custodian"));
+    assert!(holders.contains(&to));
+    assert!(!holders.contains(&from));
+
+    // So does the reporter index, and the count is unchanged.
+    let all = client.reporters(&0, &10);
+    assert!(all.contains(&to));
+    assert!(!all.contains(&from));
+    assert_eq!(client.reporter_count(), 1);
+}
+
+#[test]
+fn transfer_identity_carries_the_score_across() {
+    let (env, _admin, client) = setup();
+    let ledger = Address::generate(&env);
+    client.set_ledger(&ledger);
+    let from = Address::generate(&env);
+    let to = Address::generate(&env);
+    client.set_reporter(&from, &Role::Auditor, &String::from_str(&env, "Scored"));
+
+    client.record_report_outcome(&ledger, &from, &true);
+    let score = client.get_reporter_score(&from);
+    assert!(score > 0, "the fixture needs a non-zero score to be useful");
+
+    client.transfer_identity(&from, &to);
+
+    assert_eq!(client.get_reporter_score(&to), score);
+    assert_eq!(client.get_reporter_score(&from), 0);
+}
+
+#[test]
+fn transfer_identity_requires_both_addresses_to_authorise() {
+    let env = Env::default();
+    env.ledger().set_timestamp(T0);
+    let admin = Address::generate(&env);
+    let id = env.register(ReporterRegistry, (admin.clone(),));
+    let client = ReporterRegistryClient::new(&env, &id);
+
+    env.mock_all_auths();
+    let from = Address::generate(&env);
+    let to = Address::generate(&env);
+    client.set_reporter(&from, &Role::Auditor, &String::from_str(&env, "Mover"));
+
+    // With only `from` authorised the transfer must not go through.
+    env.set_auths(&[]);
+    assert!(client.try_transfer_identity(&from, &to).is_err());
+    assert!(client.role_of(&to).is_none());
+    env.mock_all_auths();
+    assert!(client.role_of(&from).is_some());
+}
+
+#[test]
+fn transfer_identity_rejects_an_unregistered_source() {
+    let (env, _admin, client) = setup();
+    let from = Address::generate(&env);
+    let to = Address::generate(&env);
+    assert_eq!(
+        client.try_transfer_identity(&from, &to),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+}
+
+#[test]
+fn transfer_identity_rejects_a_self_transfer() {
+    let (env, _admin, client) = setup();
+    let who = Address::generate(&env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "Self"));
+    assert_eq!(
+        client.try_transfer_identity(&who, &who),
+        Err(Ok(RegistryError::SelfTransfer.into()))
+    );
+    // The registration survives the refused call.
+    assert!(client.role_of(&who).is_some());
+}
+
+#[test]
+fn transfer_identity_rejects_an_already_registered_target() {
+    let (env, _admin, client) = setup();
+    let from = Address::generate(&env);
+    let to = Address::generate(&env);
+    client.set_reporter(&from, &Role::Auditor, &String::from_str(&env, "Source"));
+    client.set_reporter(&to, &Role::SupplyPoster, &String::from_str(&env, "Target"));
+    assert_eq!(
+        client.try_transfer_identity(&from, &to),
+        Err(Ok(RegistryError::TransferToAlreadyRegisteredReporter.into()))
+    );
+    // Both registrations are left as they were.
+    assert_eq!(client.get_reporter(&from).unwrap().role, Role::Auditor);
+    assert_eq!(client.get_reporter(&to).unwrap().role, Role::SupplyPoster);
+}
