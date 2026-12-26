@@ -1265,7 +1265,7 @@ fn alias_asset_requires_admin_auth() {
 }
 
 #[test]
-fn alias_follows_at_most_one_hop() {
+fn alias_follows_the_whole_chain() {
     let f = listed();
     let mid = second_sac(&f);
     let handle = f
@@ -1286,18 +1286,67 @@ fn alias_follows_at_most_one_hop() {
         &uri(&f.env),
     );
 
-    // Chain: sac → mid → end (but only one hop is followed).
+    // Chain: sac → mid → end, followed the whole way.
     f.ledger.alias_asset(&f.sac, &mid);
     f.ledger.alias_asset(&mid, &end);
 
-    // is_covered(sac) follows sac→mid but NOT mid→end, so it sees no data.
-    assert!(!f
+    assert_eq!(f.ledger.canonical_asset(&f.sac), end);
+    assert_eq!(f.ledger.canonical_asset(&mid), end);
+    assert_eq!(f.ledger.canonical_asset(&end), end);
+
+    // Both ends of the chain resolve to `end`, where the data lives.
+    assert!(f
         .ledger
         .is_covered(&f.sac, &10_000, &86_400, &Tier::Transcribed));
-    // is_covered(mid) follows mid→end and correctly sees the data.
     assert!(f
         .ledger
         .is_covered(&mid, &10_000, &86_400, &Tier::Transcribed));
+    assert!(f.ledger.coverage(&f.sac, &Tier::Transcribed).is_some());
+}
+
+#[test]
+fn alias_cycle_is_reported_and_reads_no_coverage() {
+    let f = listed();
+    let mid = second_sac(&f);
+
+    // sac → mid → sac is a loop; neither end resolves.
+    f.ledger.alias_asset(&f.sac, &mid);
+    f.ledger.alias_asset(&mid, &f.sac);
+
+    assert_eq!(
+        f.ledger.try_canonical_asset(&f.sac),
+        Err(Ok(LedgerError::AliasCycle.into()))
+    );
+    assert!(!f
+        .ledger
+        .is_covered(&f.sac, &10_000, &86_400, &Tier::Transcribed));
+    assert!(f.ledger.coverage(&f.sac, &Tier::Transcribed).is_none());
+}
+
+#[test]
+fn alias_chain_longer_than_the_ceiling_is_rejected() {
+    let f = listed();
+
+    // A straight chain of ALIAS_MAX_DEPTH + 2 assets never reaches a
+    // canonical asset within the hop ceiling.
+    let mut prev = f.sac.clone();
+    for _ in 0..(ALIAS_MAX_DEPTH + 2) {
+        let handle = f
+            .env
+            .register_stellar_asset_contract_v2(Address::generate(&f.env));
+        let next = handle.address();
+        f.ledger.list_asset(&next, &None);
+        f.ledger.alias_asset(&prev, &next);
+        prev = next;
+    }
+
+    assert_eq!(
+        f.ledger.try_canonical_asset(&f.sac),
+        Err(Ok(LedgerError::AliasMaxDepthExceeded.into()))
+    );
+    assert!(!f
+        .ledger
+        .is_covered(&f.sac, &10_000, &86_400, &Tier::Transcribed));
 }
 
 // ---- one report per reporter (#26) ---------------------------------------

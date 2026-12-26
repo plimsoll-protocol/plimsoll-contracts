@@ -1341,7 +1341,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
 fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 #[test]
@@ -1630,4 +1630,225 @@ fn reporter_contact_clears_on_request_and_revocation() {
     client.set_contact(&who, &link);
     client.revoke(&who);
     assert_eq!(client.contact(&who), None);
+}
+
+// ---- concurrent registration stress (#329) ----------------------------------
+//
+// Soroban executes transactions sequentially, so "concurrent" registration
+// reaches the registry as an interleaving of single registrations, batch
+// registrations, duplicate re-registrations and revocations landing in the
+// same ledger window. These tests drive large deterministic interleavings
+// and assert the index invariants after each one: `reporter_count` agrees
+// with the paginated index, the index holds each live reporter exactly
+// once, first-seen order is stable for reporters that were never revoked,
+// and a duplicate registration updates role/name in place without moving
+// the reporter or resetting `added_at`.
+
+const STRESS_ROLES: [Role; 3] = [Role::Auditor, Role::Transcriber, Role::SupplyPoster];
+
+fn stress_name(index: usize, round: usize) -> std::string::String {
+    std::format!("reporter-{index}-r{round}")
+}
+
+/// Deterministic Fisher-Yates shuffle (fixed-seed LCG), so the interleaving
+/// is identical on every run and a failure reproduces exactly.
+fn shuffled_indices(count: usize, mut state: u64) -> std::vec::Vec<usize> {
+    let mut indices: std::vec::Vec<usize> = (0..count).collect();
+    for i in (1..count).rev() {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        indices.swap(i, (state >> 33) as usize % (i + 1));
+    }
+    indices
+}
+
+/// Walk the whole index through the paginated view and assert it contains
+/// exactly `expected`, in order, with no duplicates.
+fn assert_index_matches(client: &ReporterRegistryClient<'static>, expected: &[Address]) {
+    assert_eq!(client.reporter_count(), expected.len() as u32);
+    let mut walked: std::vec::Vec<Address> = std::vec::Vec::new();
+    let mut start = 0u32;
+    loop {
+        let page = client.reporters(&start, &37);
+        if page.is_empty() {
+            break;
+        }
+        start += page.len();
+        walked.extend(page.iter());
+    }
+    assert_eq!(walked.len(), expected.len());
+    for (position, reporter) in expected.iter().enumerate() {
+        assert_eq!(&walked[position], reporter);
+        assert_eq!(
+            walked.iter().filter(|seen| *seen == reporter).count(),
+            1,
+            "reporter appears more than once in the index"
+        );
+        assert!(client.get_reporter(reporter).is_some());
+    }
+}
+
+#[test]
+fn concurrent_registrations_keep_the_index_consistent() {
+    let (env, _admin, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
+    const COUNT: usize = 150;
+
+    let reporters: std::vec::Vec<Address> = (0..COUNT).map(|_| Address::generate(&env)).collect();
+    // First-seen order is the shuffled registration order, whatever mix of
+    // single and batch calls delivers it.
+    let order = shuffled_indices(COUNT, 0x329);
+    let mut expected: std::vec::Vec<Address> = std::vec::Vec::new();
+    let mut cursor = 0;
+    while cursor < COUNT {
+        if cursor % 3 == 0 {
+            // Batch of up to ten fresh registrations.
+            let end = (cursor + 10).min(COUNT);
+            let mut batch = Vec::new(&env);
+            for &index in &order[cursor..end] {
+                batch.push_back(entry(
+                    &env,
+                    &reporters[index],
+                    STRESS_ROLES[index % 3],
+                    &stress_name(index, 0),
+                ));
+                expected.push(reporters[index].clone());
+            }
+            client.batch_register(&batch);
+            cursor = end;
+        } else {
+            let index = order[cursor];
+            client.set_reporter(
+                &reporters[index],
+                &STRESS_ROLES[index % 3],
+                &String::from_str(&env, &stress_name(index, 0)),
+            );
+            expected.push(reporters[index].clone());
+            cursor += 1;
+        }
+        assert_eq!(client.reporter_count(), expected.len() as u32);
+    }
+    assert_index_matches(&client, &expected);
+
+    // A second wave re-registers everyone in a different order with rotated
+    // roles: duplicates update in place, never duplicate or move in the
+    // index, and keep their original `added_at`.
+    env.ledger().set_timestamp(T0 + 86_400);
+    for &index in &shuffled_indices(COUNT, 0xbeef) {
+        client.set_reporter(
+            &reporters[index],
+            &STRESS_ROLES[(index + 1) % 3],
+            &String::from_str(&env, &stress_name(index, 1)),
+        );
+    }
+    assert_index_matches(&client, &expected);
+    for (index, reporter) in reporters.iter().enumerate() {
+        let info = client.get_reporter(reporter).unwrap();
+        assert_eq!(info.role, STRESS_ROLES[(index + 1) % 3]);
+        assert_eq!(info.name, String::from_str(&env, &stress_name(index, 1)));
+        assert_eq!(info.added_at, T0);
+    }
+}
+
+#[test]
+fn interleaved_register_revoke_and_reregister_stress() {
+    let (env, _admin, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
+    const COUNT: usize = 60;
+
+    let reporters: std::vec::Vec<Address> = (0..COUNT).map(|_| Address::generate(&env)).collect();
+    for (index, reporter) in reporters.iter().enumerate() {
+        client.set_reporter(
+            reporter,
+            &STRESS_ROLES[index % 3],
+            &String::from_str(&env, &stress_name(index, 0)),
+        );
+    }
+    assert_index_matches(&client, &reporters);
+
+    // Revoke every third reporter one by one, then batch-deregister the
+    // next slice (including an unknown address and a duplicate, which the
+    // batch must skip), while fresh registrations keep landing.
+    let mut survivors: std::vec::Vec<Address> = std::vec::Vec::new();
+    let mut revoked: std::vec::Vec<Address> = std::vec::Vec::new();
+    for (index, reporter) in reporters.iter().enumerate() {
+        if index % 3 == 0 {
+            client.revoke(reporter);
+            revoked.push(reporter.clone());
+        } else {
+            survivors.push(reporter.clone());
+        }
+    }
+    let mut batch = Vec::new(&env);
+    for reporter in survivors.iter().take(5) {
+        batch.push_back(reporter.clone());
+    }
+    batch.push_back(Address::generate(&env));
+    batch.push_back(survivors[0].clone());
+    client.batch_deregister(&batch);
+    revoked.extend(survivors.drain(..5));
+    assert_index_matches(&client, &survivors);
+    for reporter in &revoked {
+        assert_eq!(client.role_of(reporter), None);
+    }
+
+    // Re-register the revoked reporters in reverse order; they append after
+    // the survivors, who keep their original positions.
+    let mut expected = survivors.clone();
+    for reporter in revoked.iter().rev() {
+        client.set_reporter(
+            reporter,
+            &Role::Auditor,
+            &String::from_str(&env, "back again"),
+        );
+        expected.push(reporter.clone());
+    }
+    assert_eq!(expected.len(), COUNT);
+    assert_index_matches(&client, &expected);
+}
+
+#[test]
+fn repeated_duplicate_registrations_never_duplicate_the_index() {
+    let (env, _admin, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
+    const COUNT: usize = 25;
+    const ROUNDS: usize = 12;
+
+    let reporters: std::vec::Vec<Address> = (0..COUNT).map(|_| Address::generate(&env)).collect();
+    for round in 0..ROUNDS {
+        // Alternate the delivery path each round: even rounds register one
+        // by one, odd rounds send the whole set as a single batch.
+        if round % 2 == 0 {
+            for (index, reporter) in reporters.iter().enumerate() {
+                client.set_reporter(
+                    reporter,
+                    &STRESS_ROLES[(index + round) % 3],
+                    &String::from_str(&env, &stress_name(index, round)),
+                );
+            }
+        } else {
+            let mut batch = Vec::new(&env);
+            for (index, reporter) in reporters.iter().enumerate() {
+                batch.push_back(entry(
+                    &env,
+                    reporter,
+                    STRESS_ROLES[(index + round) % 3],
+                    &stress_name(index, round),
+                ));
+            }
+            client.batch_register(&batch);
+        }
+        assert_eq!(client.reporter_count(), COUNT as u32);
+    }
+    assert_index_matches(&client, &reporters);
+    for (index, reporter) in reporters.iter().enumerate() {
+        let info = client.get_reporter(reporter).unwrap();
+        assert_eq!(info.role, STRESS_ROLES[(index + ROUNDS - 1) % 3]);
+        assert_eq!(
+            info.name,
+            String::from_str(&env, &stress_name(index, ROUNDS - 1))
+        );
+        assert_eq!(info.added_at, T0);
+    }
 }

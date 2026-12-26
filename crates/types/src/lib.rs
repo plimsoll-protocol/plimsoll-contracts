@@ -100,6 +100,68 @@ impl Tier {
     pub const ALL_DESC: [Tier; 3] = [Tier::AuditorSigned, Tier::IssuerSigned, Tier::Transcribed];
 }
 
+/// The category a reporter's work falls under. Reporters also carry free-form
+/// `Symbol` tags in the registry; a category is the coarse, closed set a role
+/// maps onto, so a consumer can group reporters without reading tags.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Category {
+    General = 1,
+    Auditor = 2,
+    Transcriber = 3,
+    SupplyPoster = 4,
+}
+
+impl Category {
+    /// The default category tag for a registry role.
+    pub fn for_role(role: Role) -> Category {
+        match role {
+            Role::Auditor => Category::Auditor,
+            Role::Transcriber => Category::Transcriber,
+            Role::SupplyPoster => Category::SupplyPoster,
+            Role::Watcher => Category::General,
+        }
+    }
+}
+
+/// The shared cap on the self-assigned `Symbol` tags a reporter may hold.
+pub const MAX_REPORTER_TAGS: u32 = 5;
+
+/// The suggested TTL grace window: figures past `max_age` read as stale rather
+/// than uncovered for this long.
+pub const DEFAULT_GRACE_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// Convert a TTL grace window in ledgers to seconds, saturating rather than
+/// wrapping on an implausibly large window.
+pub fn grace_seconds(grace_ledgers: u32) -> u64 {
+    (grace_ledgers as u64).saturating_mul(SECONDS_PER_LEDGER)
+}
+
+/// A record that `sac` met a coverage policy at `certified_at`, valid through
+/// `expires_at`. `digest` binds the figures the ratio was computed from, so a
+/// holder can show which report and snapshot the certification rests on.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageCertification {
+    pub sac: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub bps: u32,
+    pub certified_at: u64,
+    pub expires_at: u64,
+    pub digest: BytesN<32>,
+}
+
+impl CoverageCertification {
+    /// True while the certification has not expired and the ratio it recorded
+    /// still meets the policy it was issued against.
+    pub fn is_valid(&self, now: u64) -> bool {
+        now <= self.expires_at && self.bps >= self.min_bps
+    }
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {
@@ -464,5 +526,67 @@ mod test {
     fn tiers_are_ordered() {
         assert!(Tier::AuditorSigned > Tier::IssuerSigned);
         assert!(Tier::IssuerSigned > Tier::Transcribed);
+    }
+
+    #[test]
+    fn every_role_maps_to_a_category() {
+        assert_eq!(Category::for_role(Role::Auditor), Category::Auditor);
+        assert_eq!(Category::for_role(Role::Transcriber), Category::Transcriber);
+        assert_eq!(
+            Category::for_role(Role::SupplyPoster),
+            Category::SupplyPoster
+        );
+        assert_eq!(Category::for_role(Role::Watcher), Category::General);
+    }
+
+    #[test]
+    fn grace_seconds_scales_by_the_ledger_interval() {
+        assert_eq!(grace_seconds(0), 0);
+        assert_eq!(grace_seconds(12), 12 * SECONDS_PER_LEDGER);
+        assert_eq!(
+            grace_seconds(DEFAULT_GRACE_LEDGERS),
+            DAY_IN_LEDGERS as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn grace_seconds_saturates_rather_than_wrapping() {
+        assert_eq!(
+            grace_seconds(u32::MAX),
+            u32::MAX as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn a_certification_is_valid_until_it_expires_or_falls_short() {
+        let env = Env::default();
+        let cert = CoverageCertification {
+            sac: Address::from_str(
+                &env,
+                "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG",
+            ),
+            min_bps: 10_000,
+            max_age: 86_400,
+            min_tier: Tier::Transcribed,
+            bps: 10_200,
+            certified_at: 1_700_000_000,
+            expires_at: 1_700_086_400,
+            digest: BytesN::from_array(&env, &[7u8; 32]),
+        };
+
+        assert!(cert.is_valid(cert.certified_at));
+        assert!(
+            cert.is_valid(cert.expires_at),
+            "the last second still counts"
+        );
+        assert!(!cert.is_valid(cert.expires_at + 1));
+
+        // A ratio below the policy it was issued against is never valid, even
+        // before expiry.
+        let short = CoverageCertification {
+            bps: 9_999,
+            ..cert.clone()
+        };
+        assert!(!short.is_valid(short.certified_at));
     }
 }
