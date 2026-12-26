@@ -139,10 +139,9 @@ users.
 
 ### 2 `InvalidName`
 
-- **Raised by:** `set_reporter(reporter, role, name)` and
-  `register_reporter(reporter, name)`.
 - **Raised by:** `set_reporter(reporter, role, name)`,
-  `batch_register(reporters)`.
+  `batch_register(reporters)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
 - **Cause:** `name` is empty or longer than 64 bytes. The limit is in UTF-8
   bytes, not characters, so a 30-character name in a non-Latin script can
   exceed it.
@@ -222,16 +221,21 @@ users.
   re-register the reporter.
 ### 6 `InvalidStakeAmount`
 
-- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`.
+- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`,
+  `set_stake_requirement(stake_asset, min_stake_stroops)`.
 - **Cause:** `amount` is zero or negative, or adding `amount` to the existing
-  stake would overflow `i128`.
+  stake, or to the total receipt supply, would overflow `i128`; or the configured minimum is negative.
 - **Remedy:** Pass a strictly positive `amount` within `i128` bounds.
 
 ### 5 `InsufficientStake`
 
-- **Raised by:** `reduce_stake(reporter, amount)`.
-- **Cause:** `amount` exceeds the reporter's currently tracked stake (`stake_of`).
-- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount.
+- **Raised by:** `reduce_stake(reporter, amount)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `amount` exceeds the reporter's currently tracked stake
+  (`stake_of`); or the proposed reporter's balance of the configured native
+  XLM SAC is below `min_stake_stroops`.
+- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount; or
+  fund the reporter with the required XLM balance, then retry.
 
 ### 8 `InvalidMaxReporters`
 

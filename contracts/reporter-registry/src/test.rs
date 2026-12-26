@@ -6,7 +6,7 @@ use plimsoll_types::RegistryRole;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
     xdr::ContractEventBody,
-    Address, Bytes, BytesN, Env, String, Symbol, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -2637,4 +2637,251 @@ fn ban_requires_the_admin() {
     env.mock_auths(&[]);
     assert!(client.try_ban_reporter(&who).is_err());
     assert!(!client.is_banned(&who));
+}
+
+fn decode_stake_events(env: &Env, contract: &Address) -> std::vec::Vec<(Address, i128, i128)> {
+    let events = env.events().all().filter_by_contract(contract);
+    let mut out = std::vec::Vec::new();
+    for event in events.events().iter() {
+        let ContractEventBody::V0(body) = &event.body;
+        let topics: std::vec::Vec<Val> = body
+            .topics
+            .iter()
+            .map(|t| Val::try_from_val(env, t).unwrap())
+            .collect();
+        let name = Symbol::try_from_val(env, &topics[0]).unwrap();
+        if name != Symbol::new(env, "stake_changed") {
+            continue;
+        }
+        let reporter = Address::try_from_val(env, &topics[1]).unwrap();
+        let data_val = Val::try_from_val(env, &body.data).unwrap();
+        let data = Map::<Symbol, Val>::try_from_val(env, &data_val).unwrap();
+        let old_stake =
+            i128::try_from_val(env, &data.get(Symbol::new(env, "old_stake")).unwrap()).unwrap();
+        let new_stake =
+            i128::try_from_val(env, &data.get(Symbol::new(env, "new_stake")).unwrap()).unwrap();
+        out.push((reporter, old_stake, new_stake));
+    }
+    out
+}
+
+// ---- deposit receipts (#356) ----------------------------------------------
+
+/// The last invocation's receipt events, as (name, reporter, amount, balance).
+fn decode_receipt_events(
+    env: &Env,
+    contract: &Address,
+) -> std::vec::Vec<(std::string::String, Address, i128, i128)> {
+    use std::string::ToString;
+
+    let events = env.events().all().filter_by_contract(contract);
+    let mut out = std::vec::Vec::new();
+    for event in events.events().iter() {
+        let ContractEventBody::V0(body) = &event.body;
+        let name = Symbol::try_from_val(env, &body.topics[0])
+            .unwrap()
+            .to_string();
+        if !name.starts_with("receipt_") {
+            continue;
+        }
+        assert_eq!(body.topics.len(), 2);
+        let reporter = Address::try_from_val(env, &body.topics[1]).unwrap();
+        let data_val = Val::try_from_val(env, &body.data).unwrap();
+        let data = Map::<Symbol, i128>::try_from_val(env, &data_val).unwrap();
+        assert_eq!(data.len(), 2);
+        out.push((
+            name,
+            reporter,
+            data.get(Symbol::new(env, "amount")).unwrap(),
+            data.get(Symbol::new(env, "balance")).unwrap(),
+        ));
+    }
+    out
+}
+
+#[test]
+fn receipts_are_zero_before_any_stake() {
+    let (env, _admin, client) = setup();
+    assert_eq!(client.receipt_balance(&registered(&env, &client)), 0);
+    assert_eq!(client.receipt_balance(&Address::generate(&env)), 0);
+    assert_eq!(client.receipt_supply(), 0);
+}
+
+#[test]
+fn top_up_mints_a_receipt_for_the_added_stake() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+
+    client.top_up_stake(&who, &1_000);
+    assert_eq!(
+        decode_stake_events(&env, &client.address),
+        [(who.clone(), 0, 1_000)]
+    );
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_minted".into(), who.clone(), 1_000, 1_000)]
+    );
+
+    client.top_up_stake(&who, &500);
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_minted".into(), who.clone(), 500, 1_500)]
+    );
+    assert_eq!(client.receipt_balance(&who), 1_500);
+    assert_eq!(client.receipt_supply(), 1_500);
+}
+
+#[test]
+fn reduce_burns_the_receipt_for_the_removed_stake() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.top_up_stake(&who, &1_000);
+
+    client.reduce_stake(&who, &400);
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_burned".into(), who.clone(), 400, 600)]
+    );
+    assert_eq!(client.receipt_balance(&who), 600);
+
+    client.reduce_stake(&who, &600);
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_burned".into(), who.clone(), 600, 0)]
+    );
+    assert_eq!(client.receipt_balance(&who), 0);
+    assert_eq!(client.receipt_supply(), 0);
+}
+
+#[test]
+fn revoke_burns_the_whole_receipt_and_re_adding_does_not_restore_it() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.top_up_stake(&who, &1_000);
+
+    client.revoke(&who);
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_burned".into(), who.clone(), 1_000, 0)]
+    );
+    assert_eq!(client.receipt_supply(), 0);
+
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "back"));
+    assert_eq!(client.receipt_balance(&who), 0);
+}
+
+#[test]
+fn revoke_without_stake_burns_nothing() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.revoke(&who);
+    assert!(decode_receipt_events(&env, &client.address).is_empty());
+}
+
+#[test]
+fn batch_deregister_burns_a_repeated_reporters_receipt_once() {
+    let (env, _admin, client) = setup();
+    let gone = registered(&env, &client);
+    let kept = registered(&env, &client);
+    client.top_up_stake(&gone, &1_000);
+    client.top_up_stake(&kept, &250);
+
+    client.batch_deregister(&Vec::from_array(&env, [gone.clone(), gone.clone()]));
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_burned".into(), gone, 1_000, 0)]
+    );
+    assert_eq!(client.receipt_balance(&kept), 250);
+    assert_eq!(client.receipt_supply(), 250);
+}
+
+#[test]
+fn receipt_supply_is_the_sum_of_tracked_stakes() {
+    let (env, _admin, client) = setup();
+    let a = registered(&env, &client);
+    let b = registered(&env, &client);
+    client.top_up_stake(&a, &1_000);
+    client.top_up_stake(&b, &300);
+    client.reduce_stake(&a, &200);
+
+    assert_eq!(client.receipt_balance(&a), client.stake_of(&a));
+    assert_eq!(client.receipt_balance(&b), client.stake_of(&b));
+    assert_eq!(
+        client.receipt_supply(),
+        client.stake_of(&a) + client.stake_of(&b)
+    );
+}
+
+#[test]
+fn refused_stake_changes_leave_receipts_alone() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    client.top_up_stake(&who, &100);
+
+    assert_eq!(
+        client.try_reduce_stake(&who, &101),
+        Err(Ok(RegistryError::InsufficientStake.into()))
+    );
+    assert_eq!(
+        client.try_top_up_stake(&who, &0),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+    env.mock_auths(&[]);
+    assert!(client.try_top_up_stake(&who, &1).is_err());
+    assert_eq!(client.receipt_balance(&who), 100);
+    assert_eq!(client.receipt_supply(), 100);
+}
+
+#[test]
+fn a_top_up_that_overflows_the_receipt_supply_fails() {
+    let (env, _admin, client) = setup();
+    let a = registered(&env, &client);
+    let b = registered(&env, &client);
+    client.top_up_stake(&a, &i128::MAX);
+
+    assert_eq!(
+        client.try_top_up_stake(&b, &1),
+        Err(Ok(RegistryError::InvalidStakeAmount.into()))
+    );
+    assert_eq!(client.stake_of(&b), 0);
+    assert_eq!(client.receipt_balance(&b), 0);
+    assert_eq!(client.receipt_supply(), i128::MAX);
+}
+
+/// Record stake the way a registry from before receipts did: no receipt.
+fn stake_without_receipt(env: &Env, client: &ReporterRegistryClient, who: &Address, amount: i128) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stake(who.clone()), &amount);
+    });
+}
+
+#[test]
+fn stake_from_before_receipts_is_minted_on_the_next_change() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    stake_without_receipt(&env, &client, &who, 1_000);
+    assert_eq!(client.receipt_balance(&who), 0);
+
+    client.reduce_stake(&who, &300);
+    assert_eq!(
+        decode_receipt_events(&env, &client.address),
+        [("receipt_minted".into(), who.clone(), 700, 700)]
+    );
+    assert_eq!(client.receipt_supply(), 700);
+}
+
+#[test]
+fn revoking_stake_from_before_receipts_burns_nothing() {
+    let (env, _admin, client) = setup();
+    let who = registered(&env, &client);
+    stake_without_receipt(&env, &client, &who, 1_000);
+
+    client.revoke(&who);
+    assert_eq!(
+        decode_stake_events(&env, &client.address),
+        [(who, 1_000, 0)]
+    );
+    assert_eq!(client.receipt_supply(), 0);
 }

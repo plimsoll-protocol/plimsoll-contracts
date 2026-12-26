@@ -58,6 +58,8 @@ Assuming a 5-second ledger close time (`DAY_IN_LEDGERS = 17_280`):
 | `Admin` | `instance` | `Address` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `__constructor`, `set_reporter`, `revoke`, `transfer_admin`, `propose_upgrade`, `execute_upgrade`, `cancel_upgrade`, `pending_upgrade` (if `Some`) |
 | `Reporter(Address)` | `persistent` | `ReporterInfo` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `set_reporter` (write), `get_reporter` & `role_of` (read when `Some`), `reporter_count` (existence check, no extension); removed on `revoke` |
 | `Reporters` | `persistent` | `Vec<Address>` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `set_reporter` & `revoke` (write), `reporter_count` (read); removed when the last reporter is revoked |
+| `Receipt(Address)` | `persistent` | `i128` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `top_up_stake` & `reduce_stake` (write), `receipt_balance` (read when present); removed when the stake reaches `0` or on `revoke` |
+| `ReceiptSupply` | `instance` | `i128` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | Shares `instance()` TTL. Absent means `0` |
 | `PendingUpgrade` | `instance` | `PendingUpgrade` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | Shares `instance()` TTL (`propose_upgrade`, `execute_upgrade` / `cancel_upgrade` remove it, `pending_upgrade` bumps when `Some`) |
 
 ---

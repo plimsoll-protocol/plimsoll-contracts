@@ -95,6 +95,10 @@ enum DataKey {
     Delegation(Address, Address),
     /// A permanent block on registering this address again.
     Banned(Address),
+    /// Deposit receipts a reporter holds, one per unit of tracked stake.
+    Receipt(Address),
+    /// Sum of every reporter's `Receipt` balance.
+    ReceiptSupply,
 }
 
 #[contracttype]
@@ -278,6 +282,24 @@ pub struct StakeChanged {
     pub reporter: Address,
     pub old_stake: i128,
     pub new_stake: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptMinted {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptBurned {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
 }
 
 #[contractevent]
@@ -709,6 +731,8 @@ fn deregister_one(env: &Env, reporter: Address) {
             .publish(env);
         }
     }
+    // The stake is gone, so the receipts that stood for it are burned too.
+    settle_receipt(env, &reporter, 0);
     index_remove(env, &reporter);
     bump_instance(env);
     ReporterRevoked { reporter }.publish(env);
@@ -834,6 +858,68 @@ fn read_score(env: &Env, reporter: &Address) -> i32 {
     score.unwrap_or(0)
 }
 
+fn read_receipt(env: &Env, reporter: &Address) -> i128 {
+    let key = DataKey::Receipt(reporter.clone());
+    let balance = env.storage().persistent().get::<_, i128>(&key);
+    if balance.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    balance.unwrap_or(0)
+}
+
+fn read_receipt_supply(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReceiptSupply)
+        .unwrap_or(0)
+}
+
+/// Mint or burn whatever brings `reporter`'s receipts level with `stake`.
+///
+/// Settling to the stake, rather than applying the caller's delta, means a
+/// receipt can never be minted or burned twice for the same stake, and that
+/// stake recorded before receipts existed is picked up by the next change.
+fn settle_receipt(env: &Env, reporter: &Address, stake: i128) {
+    let balance = read_receipt(env, reporter);
+    if stake == balance {
+        return;
+    }
+    let supply = (read_receipt_supply(env) - balance)
+        .checked_add(stake)
+        .unwrap_or_else(|| panic_with_error!(env, RegistryError::InvalidStakeAmount));
+    let key = DataKey::Receipt(reporter.clone());
+    if stake == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &stake);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    env.storage()
+        .instance()
+        .set(&DataKey::ReceiptSupply, &supply);
+    if stake > balance {
+        ReceiptMinted {
+            reporter: reporter.clone(),
+            amount: stake - balance,
+            balance: stake,
+        }
+        .publish(env);
+    } else {
+        ReceiptBurned {
+            reporter: reporter.clone(),
+            amount: balance - stake,
+            balance: stake,
+        }
+        .publish(env);
+    }
+}
+
+/// Store a reporter's tracked stake and settle their receipts to it. Every
+/// stake change goes through here, so the two cannot drift.
 fn write_stake(env: &Env, reporter: &Address, old_stake: i128, new_stake: i128) {
     let key = DataKey::Stake(reporter.clone());
     if new_stake == 0 {
@@ -851,6 +937,7 @@ fn write_stake(env: &Env, reporter: &Address, old_stake: i128, new_stake: i128) 
         new_stake,
     }
     .publish(env);
+    settle_receipt(env, reporter, new_stake);
 }
 
 fn require_valid_name(env: &Env, name: &String) {
@@ -1571,6 +1658,7 @@ impl ReporterRegistry {
             .checked_add(amount)
             .unwrap_or_else(|| panic_with_error!(&env, RegistryError::InvalidStakeAmount));
         write_value(&env, &DataKey::Stake(reporter.clone()), new_stake);
+        settle_receipt(&env, &reporter, new_stake);
         write_value(
             &env,
             &DataKey::Delegation(reporter.clone(), delegator.clone()),
@@ -1625,6 +1713,7 @@ impl ReporterRegistry {
         let new_stake = old_stake.saturating_sub(amount).max(0);
         let new_delegation = old_delegation - amount;
         write_value(&env, &DataKey::Stake(reporter.clone()), new_stake);
+        settle_receipt(&env, &reporter, new_stake);
         write_value(
             &env,
             &DataKey::Delegation(reporter.clone(), delegator.clone()),
@@ -1649,6 +1738,18 @@ impl ReporterRegistry {
     /// The stake `delegator` currently has locked on `reporter`'s behalf.
     pub fn delegated_stake_of(env: Env, reporter: Address, delegator: Address) -> i128 {
         read_delegation(&env, &reporter, &delegator)
+    }
+
+    /// Deposit receipts `reporter` holds: one per unit of tracked stake, or
+    /// `0` when none. Receipts are proof of a stake record, not a claim on
+    /// funds: there is no transfer and the registry holds no money.
+    pub fn receipt_balance(env: Env, reporter: Address) -> i128 {
+        read_receipt(&env, &reporter)
+    }
+
+    /// Receipts outstanding across every reporter.
+    pub fn receipt_supply(env: Env) -> i128 {
+        read_receipt_supply(&env)
     }
 
     pub fn stake_of(env: Env, reporter: Address) -> i128 {
@@ -1885,8 +1986,18 @@ impl ReporterRegistry {
     /// characters.
     pub fn set_reporter_name(env: Env, reporter: Address, name: Symbol) {
         reporter.require_auth();
-        require_registered(&env, &reporter);
-        let key = DataKey::DisplayName(reporter);
+        let reporter_key = DataKey::Reporter(reporter.clone());
+        if !env.storage().persistent().has(&reporter_key) {
+            panic_with_error!(&env, RegistryError::ReporterNotFound);
+        }
+        // Soroban symbols are limited to 32 bytes, which bounds this name at
+        // 32 single-byte characters before the contract receives it.
+        env.storage().persistent().extend_ttl(
+            &reporter_key,
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
+        let key = DataKey::DisplayName(reporter.clone());
         env.storage().persistent().set(&key, &name);
         env.storage()
             .persistent()
@@ -2172,6 +2283,14 @@ impl ReporterRegistry {
         InactivityStatus::Active
     }
 
+    /// Transfer admin rights to `new_admin`. Requires both current and new
+    /// admin to authorise.
+    ///
+    /// # Arguments
+    /// * `new_admin` - the address that will become administrator
+    ///
+    /// # Events
+    /// * [`AdminTransferred`] on success
     pub fn transfer_admin(env: Env, new_admin: Address) {
         admin(&env).require_auth();
         new_admin.require_auth();
