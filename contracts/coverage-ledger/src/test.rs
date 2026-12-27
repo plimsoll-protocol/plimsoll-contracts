@@ -2351,6 +2351,79 @@ fn a_new_proposal_restarts_the_clock() {
     );
 }
 
+// ---- upgrade path from a historical wasm to current (#331) -----------------
+
+/// The vendored upgrade fixture: a real build of this contract with the same
+/// exported functions and storage layout, but a different wasm hash. It stands
+/// in for any previously deployed historical version.
+const HISTORICAL_WASM: &[u8] =
+    include_bytes!("../../upgrade-fixture-ledger/testdata/upgrade_fixture_ledger.wasm");
+
+fn historical_wasm_hash(env: &Env) -> BytesN<32> {
+    env.deployer()
+        .upload_contract_wasm(Bytes::from_slice(env, HISTORICAL_WASM))
+}
+
+#[test]
+fn execute_upgrade_preserves_all_state_from_a_historical_wasm() {
+    let f = setup();
+    let historical_hash = historical_wasm_hash(&f.env);
+
+    // Write state under the current executable.
+    f.ledger.list_asset(&f.sac, &None);
+    let sequence = f.env.ledger().sequence();
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(1_000 * UNIT),
+        &sequence,
+        &BytesN::from_array(&f.env, &[1; 32]),
+    );
+    f.ledger.post_reserve(
+        &f.issuer,
+        &f.sac,
+        &(1_000 * UNIT),
+        &T0,
+        &BytesN::from_array(&f.env, &[2; 32]),
+        &uri(&f.env),
+    );
+
+    f.ledger.propose_upgrade(&historical_hash);
+    f.env
+        .ledger()
+        .set_sequence_number(1_000 + UPGRADE_DELAY_LEDGERS);
+    f.ledger.execute_upgrade();
+
+    // Every value written before the upgrade is preserved and readable under
+    // the historical executable, which shares this contract's storage layout.
+    assert_eq!(f.ledger.admin(), f.admin);
+    assert_eq!(f.ledger.get_asset(&f.sac).unwrap().sac, f.sac);
+    assert_eq!(f.ledger.get_supply(&f.sac).unwrap().amount, 1_000 * UNIT);
+
+    // The contract still accepts new writes under the upgraded executable.
+    let next = f.env.ledger().sequence();
+    f.ledger.post_supply(
+        &f.poster,
+        &f.sac,
+        &(2_000 * UNIT),
+        &next,
+        &BytesN::from_array(&f.env, &[3; 32]),
+    );
+    assert_eq!(f.ledger.get_supply(&f.sac).unwrap().amount, 2_000 * UNIT);
+}
+
+#[test]
+fn execute_upgrade_from_a_historical_wasm_keeps_the_admin() {
+    let f = setup();
+    let historical_hash = historical_wasm_hash(&f.env);
+    f.ledger.propose_upgrade(&historical_hash);
+    f.env
+        .ledger()
+        .set_sequence_number(1_000 + UPGRADE_DELAY_LEDGERS);
+    f.ledger.execute_upgrade();
+    assert_eq!(f.ledger.admin(), f.admin);
+}
+
 // ---- issuer delegate ------------------------------------------------------
 
 fn appoint(f: &Fixture) -> Address {
