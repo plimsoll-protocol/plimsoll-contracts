@@ -818,6 +818,30 @@ Raised whenever the vault records a reserve snapshot: after every deposit
 and withdrawal, and on an admin's `record_reserve_snapshot()`. Only the most
 recent 32 ledgers are retained on-chain. No testnet example yet.
 
+### `paused`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `paused` | `Symbol` |
+| topic 1 | `by` | `Address` |
+
+No data map. Raised by the admin-only `pause`, which freezes this vault: deposits
+and withdrawals are rejected with `VaultError::Paused` until `unpause` is called.
+The pause is per-vault and does not touch the coverage ledger or any other vault.
+Idempotent: calling `pause` while already paused still emits the event. No
+testnet example yet.
+
+### `unpaused`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `unpaused` | `Symbol` |
+| topic 1 | `by` | `Address` |
+
+No data map. Raised by the admin-only `unpause`, which lifts a previously
+asserted freeze and restores deposits and withdrawals. Idempotent. No testnet
+example yet.
+
 ## Additional coverage-ledger events (issue #299)
 
 ### `aggregation_strategy_set`

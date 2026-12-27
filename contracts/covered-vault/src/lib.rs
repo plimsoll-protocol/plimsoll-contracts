@@ -18,7 +18,7 @@ use soroban_sdk::{
 };
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Most reserve snapshots kept on-chain. The ring is deliberately small:
 /// events carry the full history, snapshots are an auditor convenience for
@@ -50,6 +50,9 @@ pub struct VaultConfig {
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
+    /// Whether this vault is frozen by an admin. Absent means operating
+    /// normally; the pause is per-vault and does not pause the coverage ledger.
+    Paused,
     Admin,
     Config,
     Balance(Address),
@@ -114,6 +117,9 @@ pub enum VaultError {
     StakeLocked = 12,
     NotLocked = 13,
     InvalidFee = 14,
+    /// The vault is paused by its admin; deposits and withdrawals are frozen
+    /// until `unpause` is called.
+    Paused = 15,
 }
 
 #[contractevent]
@@ -161,6 +167,22 @@ pub struct WithdrawalQueued {
     pub to: Address,
     pub amount: i128,
     pub available_at: u64,
+}
+
+/// The vault admin froze this vault. Deposits and withdrawals are rejected
+/// while paused; only `unpause` (also admin-gated) restores them.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    #[topic]
+    pub by: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unpaused {
+    #[topic]
+    pub by: Address,
 }
 
 /// The asset is not covered by the vault's config after a deposit that
@@ -277,6 +299,22 @@ fn bump_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+}
+
+fn paused_flag(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::Paused)
+        .unwrap_or(false)
+}
+
+/// Reject every fund-moving call while this vault is paused. Checked after
+/// caller authentication and before any other validation or storage write, so
+/// callers see `Paused` as the reason.
+fn require_not_paused(env: &Env) {
+    if paused_flag(env) {
+        panic_with_error!(env, VaultError::Paused);
+    }
 }
 
 fn config(env: &Env) -> VaultConfig {
@@ -620,6 +658,33 @@ impl CoveredVault {
             .expect("admin is set in the constructor")
     }
 
+    /// Freeze this vault: deposits and withdrawals are rejected until
+    /// [`CoveredVault::unpause`] is called. The pause is per-vault; it does not
+    /// touch the coverage ledger or any other vault. Idempotent and emits
+    /// `paused {by}`.
+    pub fn pause(env: Env) {
+        let by = admin(&env);
+        by.require_auth();
+        env.storage().instance().set(&DataKey::Paused, &true);
+        bump_instance(&env);
+        Paused { by }.publish(&env);
+    }
+
+    /// Lift a pause previously asserted with [`CoveredVault::pause`]. Admin
+    /// only; idempotent and emits `unpaused {by}`.
+    pub fn unpause(env: Env) {
+        let by = admin(&env);
+        by.require_auth();
+        env.storage().instance().set(&DataKey::Paused, &false);
+        bump_instance(&env);
+        Unpaused { by }.publish(&env);
+    }
+
+    /// Whether this vault is currently frozen by its admin.
+    pub fn is_paused(env: Env) -> bool {
+        paused_flag(&env)
+    }
+
     /// Replace `min_bps`, `max_age`, and `min_tier` atomically. Only the
     /// stored admin may call this.
     pub fn update_thresholds(env: Env, min_bps: u32, max_age: u64, min_tier: Tier) {
@@ -695,6 +760,7 @@ impl CoveredVault {
     /// * [`Deposited`] on success, then [`FeeCharged`] when a fee was taken
     pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
         from.require_auth();
+        require_not_paused(&env);
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -796,6 +862,7 @@ impl CoveredVault {
     /// * [`Withdrawn`] on success
     pub fn withdraw(env: Env, to: Address, amount: i128) -> i128 {
         to.require_auth();
+        require_not_paused(&env);
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -834,6 +901,7 @@ impl CoveredVault {
 
     pub fn request_withdraw(env: Env, to: Address, amount: i128) -> u64 {
         to.require_auth();
+        require_not_paused(&env);
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -878,6 +946,7 @@ impl CoveredVault {
 
     pub fn execute_withdraw(env: Env, to: Address) -> i128 {
         to.require_auth();
+        require_not_paused(&env);
         require_not_locked(&env, &to);
         let pending = match pending_withdrawal(&env, &to) {
             Some(pending) => pending,

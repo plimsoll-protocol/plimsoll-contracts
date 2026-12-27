@@ -103,7 +103,7 @@ entries today: every code below is covered.
 | 12 | [`DisputeAlreadyRejected`](#12-disputealreadyrejected) | [`ImplausibleAmount`](#12-implausibleamount) | [`StakeLocked`](#12-stakelocked) |
 | 13 | [`HoldingPeriodElapsed`](#13-holdingperiodelapsed) | [`TooManyReporters`](#13-toomanyreporters) | [`NotLocked`](#13-notlocked) |
 | 14 | [`InvalidConfirmWindow`](#14-invalidconfirmwindow) | [`UpgradeNotProposed`](#14-upgradenotproposed) | [`InvalidFee`](#14-invalidfee) |
-| 15 | [`PendingRegistrationNotFound`](#15-pendingregistrationnotfound) | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) |  |
+| 15 | [`PendingRegistrationNotFound`](#15-pendingregistrationnotfound) | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | [`Paused`](#15-paused) |
 | 16 | [`RegistrationExpired`](#16-registrationexpired) | [`NotAWatcher`](#16-notawatcher) |  |
 | 17 | [`TooManyTags`](#17-toomanytags) | [`AlreadyDisputed`](#17-alreadydisputed) |  |
 | 18 | [`UntrustedLedger`](#18-untrustedledger) | [`DisputeNotFound`](#18-disputenotfound) |  |
@@ -748,6 +748,16 @@ users meet most.
   refuses a fee large enough to change what a deposit is really for.
 - **Remedy:** Pass a fee between `0` and `1_000` basis points. `0` turns the
   fee off.
+
+### 15 `Paused`
+
+- **Raised by:** `deposit`, `withdraw`, `request_withdraw`, `execute_withdraw`.
+- **Cause:** The vault admin has asserted a per-vault pause with `pause`, and
+  freezing this vault rejects every fund-moving call until `unpause` is called.
+  The pause does not touch the coverage ledger or any other vault.
+- **Remedy:** Wait for the admin to call `unpause`, or check
+  `coverage-ledger.is_paused()` / `vault.is_paused()` to tell a paused vault
+  from an under-backed one (`NotCovered`).
 
 ## Errors from the asset contract
 

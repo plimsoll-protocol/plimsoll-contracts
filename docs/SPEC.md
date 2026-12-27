@@ -1344,14 +1344,15 @@ configured threshold also require an approver.
 | `Admin` | instance | `Address` |
 | `Config` | instance | `VaultConfig` |
 | `Balance(Address)` | persistent | `i128` |
+| `Paused` | instance | `bool` (absent means not paused) |
 
 **Functions**
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount` |
-| `withdraw(to: Address, amount: i128)` | to and approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance` | `withdrawn {to} amount` |
+| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered`, `Paused` | `deposited {from} amount` |
+| `withdraw(to: Address, amount: i128)` | to and approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance`, `Paused` | `withdrawn {to} amount` |
 
 | `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
 covered. The deployer supplies the vault admin, who can configure a withdrawal delay.
@@ -1377,8 +1378,8 @@ must be requested before they can be executed.
 | `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `StakeLocked`, `InsufficientBalance` | `withdrawn {to} amount` |
 | `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
 | `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount, balance_after`, `coverage_dropped {asset}` |
-| `request_withdraw(to: Address, amount: i128)` | to | `u64 available_at` | `InvalidAmount`, `InsufficientBalance`, `InvalidDelay` | `withdrawal_queued {to} amount, available_at` |
-| `execute_withdraw(to: Address)` | to | `i128` new balance | `NoPendingWithdrawal`, `WithdrawalDelayNotElapsed`, `InsufficientBalance` | `withdrawn {to} amount, balance_after` |
+| `request_withdraw(to: Address, amount: i128)` | to | `u64 available_at` | `InvalidAmount`, `InsufficientBalance`, `InvalidDelay`, `Paused` | `withdrawal_queued {to} amount, available_at` |
+| `execute_withdraw(to: Address)` | to | `i128` new balance | `NoPendingWithdrawal`, `WithdrawalDelayNotElapsed`, `InsufficientBalance`, `Paused` | `withdrawn {to} amount, balance_after` |
 | `set_withdrawal_delay(delay_seconds: u64)` | admin | `()` | `InvalidDelay` | — |
 | `withdrawal_delay_seconds()` | — | `u64` | — | — |
 | `set_fee(fee_bps: u32, recipient: Address)` | admin | `()` | `InvalidFee` | `fee_set {recipient} fee_bps` |
@@ -1399,6 +1400,9 @@ must be requested before they can be executed.
 | `unlock_stake(account: Address)` | ledger admin | `()` | `NotLocked` | `stake_unlocked {account}` |
 | `stake_lock_until(account: Address)` | — | `Option<u64>` | — | — |
 | `is_stake_locked(account: Address)` | — | `bool` | — | — |
+| `pause()` | admin | `()` | `Paused` | `paused {by}` |
+| `unpause()` | admin | `()` | — | `unpaused {by}` |
+| `is_paused()` | — | `bool` | — | — |
 
 `can_deposit()` returns true exactly when a positive deposit would pass the
 coverage gate (`is_covered` returns `Covered`). A front end can call it to

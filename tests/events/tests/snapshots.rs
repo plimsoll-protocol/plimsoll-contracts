@@ -484,6 +484,12 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.set_reserve_whitelist_enabled(&true);
     events.extend(take(&f.env, &vault_id));
 
+    vault.pause();
+    events.extend(take(&f.env, &vault_id));
+
+    vault.unpause();
+    events.extend(take(&f.env, &vault_id));
+
     vault.set_fee(&250, &treasury);
     events.extend(take(&f.env, &vault_id));
 
@@ -521,6 +527,8 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     for expected in [
         "reserve_approval_changed",
         "reserve_whitelist_toggled",
+        "paused",
+        "unpaused",
         "fee_set",
         "fee_charged",
         "deposited",

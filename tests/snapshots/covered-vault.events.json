@@ -21,6 +21,22 @@
       }
     },
     {
+      "name": "paused",
+      "topics": [
+        "paused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "unpaused",
+      "topics": [
+        "unpaused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
       "name": "fee_set",
       "topics": [
         "fee_set",

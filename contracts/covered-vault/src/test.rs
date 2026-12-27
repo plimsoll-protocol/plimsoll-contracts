@@ -569,7 +569,7 @@ fn can_deposit_uses_the_stored_min_tier() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
-    assert_eq!(f.vault.version(), 2);
+    assert_eq!(f.vault.version(), 3);
 }
 
 // ---- simulate_coverage ----------------------------------------------------
@@ -1244,3 +1244,102 @@ fn a_refused_deposit_charges_no_fee() {
     assert_eq!(f.token.balance(&treasury), 0);
     assert_eq!(f.token.balance(&f.user), 1_000 * UNIT);
 }
+
+fn auth_failure() -> Error {
+    Error::from_type_and_code(ScErrorType::Context, ScErrorCode::InvalidAction)
+}
+
+// ---- per-vault emergency pause (#325) --------------------------------------
+
+#[test]
+fn pause_blocks_deposits_and_withdrawals_then_unpause_restores() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+
+    // Operating normally before any pause.
+    assert!(!f.vault.is_paused());
+    assert_eq!(f.vault.deposit(&f.user, &UNIT), UNIT);
+    assert_eq!(f.vault.balance(&f.user), UNIT);
+
+    f.vault.pause();
+    assert!(f.vault.is_paused());
+
+    // A frozen vault rejects deposits and withdrawals with VaultError::Paused.
+    assert_eq!(
+        f.vault.try_deposit(&f.user, &UNIT),
+        Err(Ok(VaultError::Paused.into()))
+    );
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &UNIT),
+        Err(Ok(VaultError::Paused.into()))
+    );
+    assert_eq!(
+        f.vault.try_request_withdraw(&f.user, &UNIT),
+        Err(Ok(VaultError::Paused.into()))
+    );
+    assert_eq!(
+        f.vault.try_execute_withdraw(&f.user),
+        Err(Ok(VaultError::Paused.into()))
+    );
+    // Nothing moved.
+    assert_eq!(f.vault.balance(&f.user), UNIT);
+
+    // Unpausing restores deposits and withdrawals.
+    f.vault.unpause();
+    assert!(!f.vault.is_paused());
+    assert_eq!(f.vault.deposit(&f.user, &UNIT), 2 * UNIT);
+    assert_eq!(f.vault.balance(&f.user), 2 * UNIT);
+    assert_eq!(f.vault.withdraw(&f.user, &UNIT), UNIT);
+    assert_eq!(f.vault.balance(&f.user), UNIT);
+}
+
+#[test]
+fn pause_is_admin_only() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+
+    // Only the admin may assert the pause.
+    f.env.mock_auths(&[]);
+    assert_eq!(f.vault.try_pause(), Err(Ok(auth_failure())));
+    assert!(!f.vault.is_paused());
+}
+
+#[test]
+fn unpause_is_admin_only_and_idempotent() {
+    let f = setup();
+    f.vault.pause();
+
+    // A stranger cannot lift the pause.
+    f.env.mock_auths(&[]);
+    assert_eq!(f.vault.try_unpause(), Err(Ok(auth_failure())));
+
+    // Calling unpause when already unpaused does not fail.
+    f.env.mock_all_auths();
+    f.vault.unpause();
+    f.vault.unpause();
+    assert!(!f.vault.is_paused());
+}
+
+#[test]
+fn a_paused_vault_emits_paused_and_unpaused_events() {
+    let f = setup();
+    f.vault.pause();
+    f.vault.unpause();
+
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let mut names = soroban_sdk::Vec::<Symbol>::new(&f.env);
+    for event in events.events().iter() {
+        let (topics, _) = decode_event(&f.env, event);
+        if let Ok(name) = Symbol::try_from_val(&f.env, &topics.get(0).unwrap()) {
+            names.push_back(name);
+        }
+    }
+    assert!(names
+        .iter()
+        .any(|name| std::format!("{:?}", name).contains("paused")));
+    assert!(names
+        .iter()
+        .any(|name| std::format!("{:?}", name).contains("unpaused")));
+}
+
+// ---- reserve denomination whitelist (#307) -------------------------------
