@@ -214,7 +214,7 @@ jobs:
           ])
           pathlib.Path("target/tarpaulin/comment.md").write_text(body)
       - name: Comment PR with coverage summary
-        if: always() && github.event_name == 'pull_request' && hashFiles('target/tarpaulin/comment.md') != ''
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('target/tarpaulin/comment.md') != ''
         uses: actions/github-script@v9
         with:
           script: |
@@ -261,7 +261,7 @@ jobs:
       - name: Generate size report
         run: python3 scripts/wasm_size_diff.py report /tmp/base-sizes.json /tmp/pr-sizes.json /tmp/size-report.md
       - name: Comment on pull request
-        if: always()
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/post_wasm_size_comment.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" /tmp/size-report.md
