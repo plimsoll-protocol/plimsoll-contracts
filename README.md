@@ -233,6 +233,10 @@ demo path and is a thin wrapper around the two scripts below:
 
 ### Deploying to any network
 
+To see a full deployment work end to end before setting one up yourself,
+`./scripts/demo.sh` deploys a throwaway copy to testnet, exercises it and
+prints every transaction (see [Start here](#start-here)).
+
 Deployment and demo seeding are separate:
 
 ```bash
