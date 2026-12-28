@@ -3,7 +3,9 @@
 extern crate std;
 
 use super::*;
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient as LedgerClient};
+use coverage_ledger::{
+    CoverageLedger, CoverageLedgerClient as LedgerClient, MAX_SUPPLY_LEDGER_AGE,
+};
 use plimsoll_types::{Role, PERSISTENT_EXTEND_TO};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{

@@ -17,14 +17,14 @@ const UNIT: i128 = 10_000_000;
 struct Fixture {
     env: Env,
     vault: CoveredVaultClient<'static>,
-    ledger: LedgerClient<'static>,
-    registry: ReporterRegistryClient<'static>,
+    ledger: coverage_ledger::CoverageLedgerClient<'static>,
     token: TokenClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
     auditor: Address,
     user: Address,
+    approver: Address,
 }
 
 fn setup() -> Fixture {
@@ -36,11 +36,8 @@ fn setup() -> Fixture {
     let vault_admin = Address::generate(&env);
     let registry_id = env.register(ReporterRegistry, (admin.clone(),));
     let registry = ReporterRegistryClient::new(&env, &registry_id);
-    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id.clone()));
-    let ledger = LedgerClient::new(&env, &ledger_id);
-
-    // The SAC admin is a contract address; the asset's issuer is the G-account
-    // the test host creates, which is what `name()` reports.
+    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id));
+    let ledger = coverage_ledger::CoverageLedgerClient::new(&env, &ledger_id);
     let sac_admin = Address::generate(&env);
     let handle = env.register_stellar_asset_contract_v2(sac_admin);
     let sac = handle.address();
@@ -74,6 +71,7 @@ fn setup() -> Fixture {
         poster,
         auditor,
         user,
+        approver,
     }
 }
 

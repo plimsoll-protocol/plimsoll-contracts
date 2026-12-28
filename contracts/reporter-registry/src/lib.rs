@@ -10,6 +10,9 @@ use plimsoll_types::{
     PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, RE_REGISTER_COOLDOWN_LEDGERS,
     UPGRADE_DELAY_LEDGERS,
 };
+use plimsoll_validation::{
+    validate_metadata, validate_name, validate_positive_amount, ValidationError,
+};
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, Address,
     Bytes, BytesN, ContractExecutable, Env, String,
@@ -191,10 +194,10 @@ impl ReporterRegistry {
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         bump_instance(&env);
-        ReporterSet {
+        ReporterRegistrationConfirmed {
             reporter,
-            role,
-            name,
+            role: pending.role,
+            name: pending.name,
         }
         .publish(&env);
     }
@@ -336,7 +339,6 @@ impl ReporterRegistry {
         .publish(&env);
     }
 
-    /// Install the pending wasm once its delay has elapsed.
     pub fn execute_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {
@@ -356,7 +358,6 @@ impl ReporterRegistry {
             .update_current_contract(ContractExecutable::Wasm(proposed.wasm_hash));
     }
 
-    /// Cancel the pending upgrade.
     pub fn cancel_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {

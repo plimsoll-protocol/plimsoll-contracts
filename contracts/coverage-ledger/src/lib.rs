@@ -25,6 +25,8 @@ use soroban_sdk::{Map, TryFromVal, Val};
 
 mod views;
 
+mod views;
+
 const MAX_URI_LEN: u32 = 256;
 /// Longest SAC name: 12-char code + ':' + 56-char G-address.
 const MAX_SAC_NAME_LEN: usize = 69;
@@ -33,6 +35,31 @@ const MAX_CODE_LEN: usize = 12;
 
 /// Most reporters whose figures one asset keeps at one tier.
 pub const MAX_REPORTERS_PER_TIER: u32 = 4;
+
+/// A single entry in the cross-asset recent-reports index.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecentReport {
+    pub sac: Address,
+    pub report: ReserveReport,
+}
+
+/// An active dispute on a reserve report identified by `(sac, as_of)`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeRecord {
+    pub disputer: Address,
+    pub hold_until_ledger: u32,
+}
+
+/// Contract version. Increment on every behavioural change.
+const VERSION: u32 = 1;
+
+contractmeta!(key = "description", val = "Plimsoll Coverage Ledger");
+contractmeta!(
+    key = "repository",
+    val = "https://github.com/plimsoll-protocol/plimsoll-contracts"
+);
 
 #[contracttype]
 #[derive(Clone)]
@@ -428,8 +455,9 @@ impl CoverageLedger {
         bump_instance(&env);
     }
 
-    pub fn admin(env: Env) -> Address {
-        admin(&env)
+    /// List a Stellar-issued asset by its Stellar Asset Contract address.
+    pub fn list_asset(env: Env, sac: Address) -> plimsoll_types::AssetRecord {
+        Self::list_asset_with_display_name(env, sac, None)
     }
 
     pub fn registry(env: Env) -> Address {
@@ -572,6 +600,11 @@ impl CoverageLedger {
             }
         }
         let mut index = reporters(&env, &sac, tier);
+        if let Some(previous) = peek::<ReserveReport>(&env, &key) {
+            if as_of <= previous.as_of {
+                panic_with_error!(&env, LedgerError::StaleReport);
+            }
+        }
         if !index.contains(&reporter) {
             if index.len() >= MAX_REPORTERS_PER_TIER {
                 let registry = RegistryClient::new(&env, &registry(&env));
@@ -583,6 +616,7 @@ impl CoverageLedger {
             index.push_back(reporter.clone());
             write_persistent(&env, &DataKey::Reporters(sac.clone(), tier), &index);
         }
+        let now = env.ledger().timestamp();
         let report = ReserveReport {
             amount,
             as_of,
@@ -775,7 +809,6 @@ impl CoverageLedger {
         .publish(&env);
     }
 
-    /// Install the pending wasm once its delay has elapsed.
     pub fn execute_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {
@@ -795,7 +828,6 @@ impl CoverageLedger {
             .update_current_contract(ContractExecutable::Wasm(proposed.wasm_hash));
     }
 
-    /// Cancel the pending upgrade.
     pub fn cancel_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {

@@ -3,11 +3,7 @@
 //! Withdrawals are never blocked.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
-
-mod audit;
-mod health;
-
-pub use audit::{AuditAction, AuditEntry};
+#![allow(clippy::needless_borrows_for_generic_args)]
 
 use plimsoll_types::{
     CoverageLedgerClient, LockedBalance, Tier, VaultBalance, VaultMigration, VaultMigrationClient,
@@ -233,8 +229,11 @@ impl CoveredVault {
         min_bps: u32,
         max_age: u64,
         min_tier: Tier,
+        approver: Address,
+        large_withdrawal_threshold: i128,
     ) {
         let cfg = VaultConfig {
+            admin: admin.clone(),
             ledger,
             asset,
             min_bps,
