@@ -98,10 +98,11 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     let token = TokenClient::new(&env, &sac);
 
     let vault_admin = Address::generate(&env);
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         vault::WASM,
         (
-            admin.clone(),
+            vault_admin.clone(),
             ledger_id.clone(),
             sac.clone(),
             MIN_BPS,

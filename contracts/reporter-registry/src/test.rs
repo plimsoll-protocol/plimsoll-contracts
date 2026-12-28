@@ -1130,6 +1130,9 @@ fn dispute_quorum_defaults_to_1_and_is_admin_settable() {
     let id = env.register(ReporterRegistry, (admin,));
     let client = ReporterRegistryClient::new(&env, &id);
 
+#[test]
+fn dispute_quorum_defaults_to_1_and_is_admin_settable() {
+    let (_env, _admin, client) = setup();
     assert_eq!(client.dispute_quorum(), 1);
     client.set_dispute_quorum(&3);
     assert_eq!(client.dispute_quorum(), 3);
@@ -1298,7 +1301,7 @@ fn register_and_confirm_reporter_activates_within_window() {
     let who = Address::generate(&env);
     let name = String::from_str(&env, "TwoFactorAudit");
 
-    client.register_reporter(&who, &Role::Auditor, &name, &50);
+    client.propose_registration(&who, &Role::Auditor, &name, &50);
     assert_eq!(env.auths()[0].0, admin);
     assert_eq!(env.events().all().events().len(), 1);
     // Pending entry is not active yet.
@@ -1313,7 +1316,7 @@ fn register_and_confirm_reporter_activates_within_window() {
     env.ledger().set_sequence_number(150);
     client.confirm_registration(&who);
     assert_eq!(env.auths()[0].0, who);
-    assert_eq!(env.events().all().events().len(), 1);
+    assert_eq!(env.events().all().events().len(), 2);
     assert_eq!(client.get_pending_reporter(&who), None);
     assert_eq!(client.role_of(&who), Some(Role::Auditor));
     let info = client.get_reporter(&who).unwrap();
@@ -1325,10 +1328,11 @@ fn register_reporter_rejects_invalid_name_or_zero_window() {
     let (env, _admin, client) = setup();
     let who = Address::generate(&env);
 
-    let res = client.try_register_reporter(&who, &Role::Auditor, &String::from_str(&env, ""), &10);
+    let res =
+        client.try_propose_registration(&who, &Role::Auditor, &String::from_str(&env, ""), &10);
     assert_eq!(res, Err(Ok(RegistryError::InvalidName.into())));
 
-    let res = client.try_register_reporter(
+    let res = client.try_propose_registration(
         &who,
         &Role::Auditor,
         &String::from_str(&env, "ValidName"),
@@ -1349,7 +1353,7 @@ fn confirm_registration_fails_when_missing_or_expired() {
         Err(Ok(RegistryError::PendingRegistrationNotFound.into()))
     );
 
-    client.register_reporter(
+    client.propose_registration(
         &who,
         &Role::Transcriber,
         &String::from_str(&env, "Vol"),
@@ -1370,7 +1374,7 @@ fn cleanup_expired_registration_removes_expired_entry_and_emits_event() {
 
     assert!(!client.cleanup_expired_registration(&who));
 
-    client.register_reporter(&who, &Role::Auditor, &String::from_str(&env, "Exp"), &10);
+    client.propose_registration(&who, &Role::Auditor, &String::from_str(&env, "Exp"), &10);
     // Not expired yet at ledger 110.
     env.ledger().set_sequence_number(110);
     assert!(!client.cleanup_expired_registration(&who));

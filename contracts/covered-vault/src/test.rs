@@ -1080,6 +1080,8 @@ fn deposits_still_work_while_locked() {
     );
 }
 
+// ---- emergency withdrawal override (#248) ---------------------------------
+
 #[test]
 fn expired_lock_still_has_to_be_cleared_before_reuse() {
     let f = setup();

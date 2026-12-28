@@ -128,32 +128,21 @@ enum DataKey {
     MaxCoverageBps,
     Asset(Address),
     Supply(Address),
-    /// v0.1 layout, one report per tier. Read until migrated, never written.
     Report(Address, Tier),
-    /// The latest report from one reporter at one tier: (sac, tier, reporter).
     ReportBy(Address, Tier, Address),
-    /// Reporters with a `ReportBy` entry at (sac, tier), in first-post order.
     Reporters(Address, Tier),
-    /// The account the asset's issuer appointed to post `IssuerSigned` for it.
     IssuerDelegate(Address),
-    /// The N most recently posted reports across all assets (bounded at MAX_RECENT_REPORTS).
     RecentReports,
-    /// An active dispute on a report: keyed by (sac, as_of).
     Dispute(Address, u64),
-    /// Configurable freeze period (in ledgers) for disputed reports.
     DisputeHold,
     /// Incident switch. Absent means not paused.
     Paused,
-    /// The SEP-41 token whose `total_supply()` replaces the posted snapshot.
     NativeSupply(Address),
     /// Maps a deprecated asset SAC to its successor SAC (at most one hop).
     Alias(Address),
-    /// Index of all listed asset SACs, in listing order.
     Assets,
     SupplyPostedLedger(Address),
     ReportPostedLedger(Address, Tier, Address),
-    /// Shortest `doc_uri` `post_reserve` accepts. Absent means
-    /// `DEFAULT_MIN_DOC_URI_LEN`.
     MinDocUriLen,
     /// How `coverage` combines counting reports for an asset. Absent means
     /// `AggregationStrategy::Freshest`.
@@ -287,6 +276,47 @@ pub struct ReserveRetracted {
     pub tier: Tier,
     pub reporter: Address,
     pub as_of: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupCreated {
+    #[topic]
+    pub group: Symbol,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupMemberAdded {
+    #[topic]
+    pub group: Symbol,
+    #[topic]
+    pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupMemberRemoved {
+    #[topic]
+    pub group: Symbol,
+    #[topic]
+    pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupDissolved {
+    #[topic]
+    pub group: Symbol,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinCoverageWindowUpdated {
+    pub min_max_age: u64,
 }
 
 #[contractevent]
@@ -858,8 +888,9 @@ fn posted_supply_at_ledger(
     })
 }
 
-/// Whether a reporter at `tier` still counts: issuer-signed reports always
-/// count, while auditor and transcriber reports require the matching role.
+/// Whether a reporter at `tier` still counts: issuer-signed reports are
+/// checked by `counts`, while auditor and transcriber reports require the
+/// matching registry role.
 fn counts_for_tier(registry: &RegistryClient, tier: Tier, reporter: &Address) -> bool {
     let needed = match tier {
         Tier::IssuerSigned => return true,
@@ -879,6 +910,20 @@ fn coverage_of(supply: &SupplyFigure, report: &ReserveReport) -> Coverage {
         supply_ledger: supply.ledger,
         supply_timestamp: supply.timestamp,
         report_as_of: report.as_of,
+    }
+}
+
+/// Minimum coverage window floor in seconds, zero when unset.
+fn configured_min_coverage_window(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MinCoverageWindow)
+        .unwrap_or(DEFAULT_MIN_COVERAGE_WINDOW)
+}
+
+fn require_coverage_window(env: &Env, max_age: u64) {
+    if max_age < configured_min_coverage_window(env) {
+        panic_with_error!(env, LedgerError::CoverageWindowTooShort);
     }
 }
 
@@ -1218,9 +1263,7 @@ fn reserve_at_ledger(
 }
 
 /// The distinct reporters that hold a stored report for `sac`, strongest tier
-/// first and first-post order within a tier. A v0.1 `Report(sac, tier)` entry
-/// counts until its tier is migrated, because it is still a reporter of this
-/// asset to anyone reading it.
+/// first and first-post order within a tier.
 fn asset_reporters(env: &Env, sac: &Address) -> Vec<Address> {
     let mut out = Vec::new(env);
     for tier in Tier::ALL_DESC {
@@ -1281,8 +1324,6 @@ fn reclaim_asset(env: &Env, registry: &RegistryClient, sac: &Address) {
 }
 
 /// Drop index entries, and their reports, whose reporter no longer counts.
-/// Called only when a tier is full, so a revoked reporter cannot hold a slot
-/// against a working one.
 fn reclaim_slots(
     env: &Env,
     registry: &RegistryClient,
@@ -1372,6 +1413,9 @@ fn check_figure_and_tier(
     }
     if doc_uri.is_empty() || doc_uri.len() > MAX_URI_LEN {
         return Err(LedgerError::InvalidUri);
+    }
+    if doc_uri.len() < configured_min_doc_uri_len(env) {
+        return Err(LedgerError::UriTooShort);
     }
     if as_of > env.ledger().timestamp() {
         return Err(LedgerError::FutureTimestamp);
@@ -2625,6 +2669,29 @@ impl CoverageLedger {
         age <= max_age && coverage_bps(report.amount, supply.amount) >= min_bps
     }
 
+    /// Set the TTL grace window in ledgers.
+    pub fn set_ttl_grace(env: Env, grace_ledgers: u32) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::TtlGrace, &grace_ledgers);
+        bump_instance(&env);
+        TtlGraceUpdated { grace_ledgers }.publish(&env);
+    }
+
+    /// The current TTL grace window in ledgers. Zero means no grace period.
+    pub fn ttl_grace(env: Env) -> u32 {
+        let grace = env
+            .storage()
+            .instance()
+            .get(&DataKey::TtlGrace)
+            .unwrap_or(0u32);
+        if grace > 0 {
+            bump_instance(&env);
+        }
+        grace
+    }
+
     /// Coverage in basis points as the figures posted no later than
     /// `as_of_ledger` gave it, for backtesting and reports.
     ///
@@ -2763,7 +2830,19 @@ impl CoverageLedger {
         let age = now
             .saturating_sub(coverage.supply_timestamp)
             .max(now.saturating_sub(coverage.report_as_of));
+        let grace_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TtlGrace)
+            .unwrap_or(0);
+        let grace_secs = u64::from(grace_ledgers).saturating_mul(SECONDS_PER_LEDGER);
         if age > max_age {
+            // A grace window, when configured, bounds how late a figure may be
+            // before it reads as Uncovered. With no grace window configured any
+            // stale figure reports as Stale, preserving the original view.
+            if grace_secs > 0 && age > max_age.saturating_add(grace_secs) {
+                return CoverageStatus::Uncovered;
+            }
             return CoverageStatus::Stale(StaleInfo {
                 last_bps: coverage.bps,
                 age_ledgers: (age / SECONDS_PER_LEDGER).min(u32::MAX as u64) as u32,
@@ -2971,6 +3050,7 @@ impl CoverageLedger {
         max_age: u64,
         min_tier: Tier,
     ) -> Bytes {
+        require_coverage_window(&env, max_age);
         let covered = Self::is_covered(env.clone(), asset.clone(), min_bps, max_age, min_tier);
         let ledger_contract = env.current_contract_address();
         let ledger_sequence = env.ledger().sequence();

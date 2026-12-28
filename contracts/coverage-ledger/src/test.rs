@@ -1119,7 +1119,7 @@ fn is_covered_at_rejects_a_future_ledger() {
     let f = listed();
     assert_eq!(
         f.ledger
-            .try_is_covered_at(&f.sac, &10_000, &86_400, &Tier::Transcribed, &1_001,),
+            .try_is_covered_at(&f.sac, &10_000, &86_400, &Tier::Transcribed, &1_001),
         Err(Ok(LedgerError::FutureLedger.into()))
     );
 }
@@ -1185,7 +1185,7 @@ fn is_covered_stale_within_grace_window() {
     f.ledger.set_ttl_grace(&17_280u32);
 
     let day = 86_400u64;
-    // Exactly at max_age → still Covered.
+    // Exactly at max_age -> still Covered.
     f.env.ledger().set_timestamp(T0 + day);
     assert!(f
         .ledger
@@ -3949,7 +3949,7 @@ fn pending_reporter_cannot_post_reserve_until_confirmed() {
     let candidate = Address::generate(&f.env);
     let name = String::from_str(&f.env, "PendingAudit");
     f.registry
-        .register_reporter(&candidate, &Role::Auditor, &name, &50);
+        .propose_registration(&candidate, &Role::Auditor, &name, &50);
 
     // Pending entry is not usable for post_reserve.
     let res = f.ledger.try_post_reserve(
@@ -4692,8 +4692,6 @@ fn historical_coverage_bps_is_per_asset() {
         None
     );
 }
-
-// ---- the registry-level per-asset reporter cap (#109) --------------------
 
 #[test]
 fn a_new_reporter_is_refused_at_the_asset_cap() {
