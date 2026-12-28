@@ -5,6 +5,8 @@
 //! the `plimsoll-validation` crate.
 #![no_std]
 
+mod pointer;
+
 use plimsoll_types::{
     PendingReporter, PendingUpgrade, RegistryRole, ReporterEntry, ReporterInfo, ReporterMetadata,
     Role, DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
@@ -46,6 +48,8 @@ pub(crate) enum DataKey {
     Expiry(Address),
     ReporterDisplayName(Address),
     Metadata(Address),
+    /// SHA-256 of the metadata document a reporter pins on IPFS.
+    MetadataHash(Address),
     Stake(Address),
     PendingUpgrade,
     AccessRole(Address),
@@ -126,7 +130,7 @@ fn registry_error(error: ValidationError) -> RegistryError {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterExpirySet {
+pub struct ReporterGraceLedgersSet {
     #[topic]
     pub reporter: Address,
     pub expires_at: u64,
@@ -179,9 +183,34 @@ pub struct ReporterMetadataUpdated {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterMetadataHashSet {
+    #[topic]
+    pub reporter: Address,
+    pub metadata_hash: Option<BytesN<32>>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterBanned {
+    #[topic]
+    pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterRevoked {
     #[topic]
     pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterIdentityTransferred {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub stake: i128,
 }
 
 #[contractevent]
@@ -199,6 +228,24 @@ pub struct StakeChanged {
     pub reporter: Address,
     pub old_stake: i128,
     pub new_stake: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptMinted {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptBurned {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
 }
 
 #[contractevent]
@@ -297,6 +344,75 @@ pub struct ReportRejected {
     #[topic]
     pub report_id: BytesN<32>,
     pub dispute_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterEndorsed {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InactivityPolicySet {
+    pub threshold_secs: u64,
+    pub warning_secs: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementWithdrawn {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivityWarning {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspend_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivitySuspended {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspended_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementThresholdSet {
+    #[topic]
+    pub threshold: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterActivityRecorded {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+}
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum InactivityStatus {
+    Active = 0,
+    Warning = 1,
+    Suspended = 2,
 }
 
 #[contract]
@@ -410,6 +526,62 @@ pub(crate) fn configured_max_reporters(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_MAX_REPORTERS_PER_ASSET)
 }
 
+fn inactivity_threshold_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::InactivityThreshold)
+        .unwrap_or(0)
+}
+
+fn inactivity_warning_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::InactivityWarning)
+        .unwrap_or(0)
+}
+
+fn read_last_activity(env: &Env, reporter: &Address) -> Option<u64> {
+    let key = DataKey::LastActivity(reporter.clone());
+    let at = env.storage().persistent().get::<_, u64>(&key);
+    if at.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    at
+}
+
+/// Record `reporter` as active now and clear any warning or inactivity
+/// suspension left from an earlier idle period.
+fn touch_reporter_activity(env: &Env, reporter: &Address) {
+    let key = DataKey::LastActivity(reporter.clone());
+    env.storage()
+        .persistent()
+        .set(&key, &env.ledger().timestamp());
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivityWarned(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::InactivitySuspended(reporter.clone()));
+}
+
+/// A reporter's last activity, falling back to `added_at` for a reporter
+/// registered before activity tracking existed.
+fn last_activity_for(env: &Env, reporter: &Address) -> u64 {
+    if let Some(at) = read_last_activity(env, reporter) {
+        return at;
+    }
+    env.storage()
+        .persistent()
+        .get::<_, ReporterInfo>(&DataKey::Reporter(reporter.clone()))
+        .map(|info| info.added_at)
+        .unwrap_or(0)
+}
+
 fn require_registered(env: &Env, reporter: &Address) {
     if !env
         .storage()
@@ -479,6 +651,21 @@ fn remove_from_category(env: &Env, tag: &Symbol, reporter: &Address) {
 /// Add a reporter, or change an existing reporter's role and name.
 fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
     let key = DataKey::Reporter(reporter.clone());
+    // Whitelist mode gates new registrations only: an existing reporter's
+    // role or name can still be corrected. Gating here rather than in
+    // `set_reporter` keeps `batch_register` from registering past the
+    // whitelist, since both write through this function.
+    if !env.storage().persistent().has(&key)
+        && whitelist_mode_enabled(env)
+        && !is_whitelisted_inner(env, reporter)
+    {
+        panic_with_error!(env, RegistryError::NotWhitelisted);
+    }
+    // A ban outranks the whitelist and applies to an existing entry too: a
+    // banned address must not keep a registration by being updated.
+    if banned(env, reporter) {
+        panic_with_error!(env, RegistryError::ReporterBanned);
+    }
     let added_at = env
         .storage()
         .persistent()
@@ -658,8 +845,18 @@ impl ReporterRegistry {
         if env.ledger().sequence() > pending.expires_at_ledger {
             panic_with_error!(&env, RegistryError::RegistrationExpired);
         }
+        let threshold = endorsement_threshold_value(&env);
+        if threshold > 0 && Self::endorsement_count(env.clone(), reporter.clone()) < threshold {
+            panic_with_error!(&env, RegistryError::InsufficientEndorsements);
+        }
         env.storage().persistent().remove(&pending_key);
         let key = DataKey::Reporter(reporter.clone());
+        if !env.storage().persistent().has(&key)
+            && whitelist_mode_enabled(&env)
+            && !is_whitelisted_inner(&env, &reporter)
+        {
+            panic_with_error!(&env, RegistryError::NotWhitelisted);
+        }
         let added_at = env
             .storage()
             .persistent()
@@ -674,12 +871,24 @@ impl ReporterRegistry {
         write_persistent(&env, &key, &info);
         index_add(&env, &reporter);
         bump_instance(&env);
-        ReporterRegistrationConfirmed {
-            reporter,
-            role: pending.role,
-            name: pending.name,
+        EndorsementWithdrawn {
+            applicant,
+            endorser,
+            endorsement_count,
         }
         .publish(&env);
+        endorsement_count
+    }
+
+    /// The endorsers that currently count for `applicant`: those still
+    /// registered, in endorsement order.
+    pub fn endorsements_of(env: Env, applicant: Address) -> Vec<Address> {
+        valid_endorsements(&env, &applicant)
+    }
+
+    /// How many registered reporters currently endorse `applicant`.
+    pub fn endorsement_count(env: Env, applicant: Address) -> u32 {
+        valid_endorsements(&env, &applicant).len()
     }
 
     pub fn cleanup_expired_registration(env: Env, reporter: Address) -> bool {
@@ -737,8 +946,7 @@ impl ReporterRegistry {
         if amount > old_stake {
             panic_with_error!(&env, RegistryError::InsufficientStake);
         }
-        let new_stake = old_stake - amount;
-        write_stake(&env, &reporter, old_stake, new_stake);
+        .publish(&env);
         new_stake
     }
 
@@ -862,6 +1070,14 @@ impl ReporterRegistry {
         MaxReportersSet { max }.publish(&env);
     }
 
+    /// Transfer admin rights to `new_admin`. Requires both current and new
+    /// admin to authorise.
+    ///
+    /// # Arguments
+    /// * `new_admin` - the address that will become administrator
+    ///
+    /// # Events
+    /// * [`AdminTransferred`] on success
     pub fn transfer_admin(env: Env, new_admin: Address) {
         admin(&env).require_auth();
         new_admin.require_auth();
