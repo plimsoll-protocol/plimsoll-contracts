@@ -2,6 +2,12 @@
 //! while the asset is not covered according to the coverage ledger.
 //! Withdrawals are never blocked.
 #![no_std]
+#![allow(clippy::too_many_arguments)]
+
+mod audit;
+mod health;
+
+pub use audit::{AuditAction, AuditEntry};
 
 use plimsoll_types::{
     CoverageLedgerClient, LockedBalance, Tier, VaultBalance, VaultMigration, VaultMigrationClient,
@@ -218,6 +224,7 @@ fn release_matured(env: &Env, who: &Address) -> i128 {
 }
 
 #[contractimpl]
+#[allow(clippy::too_many_arguments)]
 impl CoveredVault {
     pub fn __constructor(
         env: Env,
@@ -257,16 +264,42 @@ impl CoveredVault {
             panic_with_error!(&env, VaultError::BelowMinimumDeposit);
         }
         let cfg = config(&env);
+        if !reserve_asset_accepted(&env, &cfg) {
+            panic_with_error!(&env, VaultError::ReserveAssetNotApproved);
+        }
         if !is_open(&env, &cfg) {
             panic_with_error!(&env, VaultError::NotCovered);
         }
+        // The fee is rounded down, so the depositor is never charged more than
+        // the stated rate, and a fee of zero keeps the pre-fee behaviour.
+        let rate = stored_fee_bps(&env);
+        let fee = if rate == 0 {
+            0
+        } else {
+            amount
+                .checked_mul(rate as i128)
+                .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidAmount))
+                / 10_000
+        };
+        let recipient = stored_fee_recipient(&env);
         token::TokenClient::new(&env, &cfg.asset).transfer(
             &from,
-            env.current_contract_address(),
+            &env.current_contract_address(),
             &amount,
         );
+        if fee > 0 {
+            let recipient = recipient
+                .clone()
+                .unwrap_or_else(|| unreachable!("a fee rate implies a recipient"));
+            token::TokenClient::new(&env, &cfg.asset).transfer(
+                &env.current_contract_address(),
+                &recipient,
+                &fee,
+            );
+        }
+        let net = amount - fee;
         let new_balance = balance_of(&env, &from)
-            .checked_add(amount)
+            .checked_add(net)
             .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidAmount));
         set_balance(&env, &from, new_balance);
         env.storage()
@@ -396,7 +429,59 @@ impl CoveredVault {
 
     /// Whether a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
-        is_open(&env, &config(&env))
+        let cfg = config(&env);
+        cfg.approver.require_auth();
+        let old_threshold_bps = alert_threshold(&env);
+        env.storage()
+            .instance()
+            .set(&DataKey::AlertThreshold, &threshold_bps);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        AlertThresholdUpdated {
+            old_threshold_bps,
+            new_threshold_bps: threshold_bps,
+        }
+        .publish(&env);
+    }
+
+    /// The configured alert threshold in basis points, or `0` when disabled.
+    pub fn alert_threshold(env: Env) -> u32 {
+        alert_threshold(&env)
+    }
+
+    /// Whether current coverage is below the configured alert threshold.
+    pub fn is_coverage_below_threshold(env: Env) -> bool {
+        let threshold = alert_threshold(&env);
+        if threshold == 0 {
+            return false;
+        }
+        let cfg = config(&env);
+        current_coverage_bps(&env, &cfg).unwrap_or(0) < threshold
+    }
+
+    /// The coverage floor in bps. Defaults to the deposit gate's `min_bps`
+    /// until an admin sets a separate floor.
+    pub fn coverage_floor_bps(env: Env) -> u32 {
+        coverage_floor(&env, &config(&env))
+    }
+
+    /// Whether the asset is currently marked at-risk. The marker changes only
+    /// through `sync_at_risk`, so it is an on-chain state a keeper or UI can
+    /// read without calling the ledger.
+    pub fn is_at_risk(env: Env) -> bool {
+        marked_at_risk(&env)
+    }
+
+    /// Permissionless keeper hook: evaluate the asset's current coverage
+    /// against the configured floor, mark it at-risk when coverage is below
+    /// the floor (or missing), and clear the marker when coverage recovers.
+    /// Returns the resulting at-risk state. Emits `asset_at_risk` or
+    /// `asset_recovered` only on a change of state.
+    pub fn sync_at_risk(env: Env) -> bool {
+        let cfg = config(&env);
+        bump_instance(&env);
+        refresh_at_risk(&env, &cfg)
     }
 
     /// Set the smallest positive deposit the vault accepts. Authorised by the
@@ -603,6 +688,69 @@ impl CoveredVault {
             accounts,
         }
         .publish(&env);
+    }
+
+    /// Configure the fraction of a reporter's tracked stake slashed after a
+    /// confirmed dispute, in basis points (1..=10_000).
+    pub fn set_slash_config(env: Env, slash_bps: u32) {
+        admin(&env).require_auth();
+        if slash_bps == 0 || slash_bps > BPS_DENOMINATOR as u32 {
+            panic_with_error!(&env, VaultError::InvalidSlashConfig);
+        }
+        env.storage().instance().set(&DataKey::SlashBps, &slash_bps);
+        bump_instance(&env);
+        SlashConfigSet { slash_bps }.publish(&env);
+    }
+
+    /// The configured slash fraction in basis points, or `0` when unset.
+    pub fn get_slash_bps(env: Env) -> u32 {
+        slash_bps(&env)
+    }
+
+    /// Slash a reporter's registry-tracked stake after their report's dispute
+    /// has reached the registry's rejection quorum. Only the vault admin may
+    /// call this, and each report id can be slashed once.
+    pub fn slash_reporter(env: Env, reporter: Address, report_id: BytesN<32>) -> i128 {
+        admin(&env).require_auth();
+        let bps = slash_bps(&env);
+        if bps == 0 {
+            panic_with_error!(&env, VaultError::InvalidSlashConfig);
+        }
+        let slashed_key = DataKey::Slashed(report_id.clone());
+        if env.storage().persistent().has(&slashed_key) {
+            panic_with_error!(&env, VaultError::AlreadySlashed);
+        }
+        let cfg = config(&env);
+        let registry_id = CoverageLedgerClient::new(&env, &cfg.ledger).registry();
+        let registry = RegistryClient::new(&env, &registry_id);
+        if !registry.dispute_confirmed(&report_id) {
+            panic_with_error!(&env, VaultError::DisputeNotConfirmed);
+        }
+        let stake = registry.stake_of(&reporter);
+        let amount = stake
+            .checked_mul(bps as i128)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidSlashAmount))
+            / BPS_DENOMINATOR;
+        if amount <= 0 {
+            panic_with_error!(&env, VaultError::InvalidSlashAmount);
+        }
+        let remaining_stake =
+            registry.slash_stake(&env.current_contract_address(), &reporter, &amount);
+        env.storage().persistent().set(&slashed_key, &true);
+        env.storage().persistent().extend_ttl(
+            &slashed_key,
+            PERSISTENT_THRESHOLD,
+            PERSISTENT_EXTEND_TO,
+        );
+        bump_instance(&env);
+        ReporterSlashed {
+            reporter,
+            report_id,
+            amount,
+            remaining_stake,
+        }
+        .publish(&env);
+        remaining_stake
     }
 }
 

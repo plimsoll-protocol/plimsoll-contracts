@@ -113,6 +113,21 @@ so these errors reach maintainers rather than end users.
 - **Remedy:** Compute SHA-256 over the API key bytes and pass the 32-byte
   digest. To remove a key, call `clear_reporter_api_key` instead.
 
+### 19 `InvalidSuspensionDuration`
+
+- **Raised by:** `suspend_reporter(reporter, duration_secs)`.
+- **Cause:** `duration_secs` is zero, so the suspension would end immediately.
+- **Remedy:** Pass a positive duration in seconds, or use
+  `unsuspend_reporter` to lift an existing suspension.
+
+### 20 `NotSlashAuthority`
+
+- **Raised by:** `reporter-registry.slash_stake(caller, reporter, amount)`.
+- **Cause:** `caller` is not the slash authority configured by the registry
+  admin with `set_slash_authority`, or no authority is configured.
+- **Remedy:** Have the registry admin set the vault as slash authority first,
+  and call through that vault.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -211,14 +226,15 @@ when several apply the caller sees the first:
 
 ### 10 `StaleReport`
 
-- **Raised by:** `post_reserve`.
+- **Raised by:** `post_reserve`, `batch_post_report`.
 - **Cause:** `as_of` is not later than the `as_of` of this reporter's stored
   report at this tier. Staleness is per reporter: another reporter's report,
   however recent, never causes it. A retried submission whose first attempt
-  succeeded also lands here.
+  succeeded also lands here. Within the amendment window, use `amend_report`
+  to correct the figure instead of restating it.
 - **Remedy:** Check `get_reports(sac)` for your existing report. If it is
   there, your figure is already on chain. Restating needs a later `as_of`
-  than the one you posted before.
+  than the one you posted before, or `amend_report` before the window closes.
 
 ### 11 `InvalidUri`
 
@@ -263,6 +279,19 @@ when several apply the caller sees the first:
   view to freeze.
 - **Remedy:** Post supply and a qualifying reserve report first, or call
   `snapshot_coverage` with a lower `min_tier` when a weaker report exists.
+
+### 26 `AssetFrozen`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** An admin froze the asset with `freeze_asset`, halting new reports.
+- **Remedy:** Wait for `unfreeze_asset`, or ask the admin to lift the freeze.
+
+### 27 `InvalidCoverageWindow`
+
+- **Raised by:** `set_asset_coverage_window`.
+- **Cause:** `max_age_secs` is zero, which would make every figure stale.
+- **Remedy:** Pass a positive number of seconds, or clear the override with
+  `clear_asset_coverage_window`.
 
 ## VaultError
 
@@ -343,6 +372,51 @@ users meet most.
   complete list of holders, each once, whose balances sum to the vault's token
   balance.
 
+### 7 `NoPendingAdmin`
+
+- **Raised by:** `accept_admin`, `accept_vault_admin`.
+- **Cause:** No admin transfer has been proposed.
+- **Remedy:** Call `propose_admin(new_admin)` first.
+
+### 8 `InvalidDelay`
+
+- **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
+- **Cause:** Adding the delay to the current timestamp overflows `u64`.
+- **Remedy:** Configure a delay that fits in the remaining timestamp range.
+
+### 9 `Unauthorized`
+
+- **Raised by:** `update_thresholds`.
+- **Cause:** The caller is not the stored vault admin.
+- **Remedy:** Call with the current vault admin and their auth.
+
+### 10 `InvalidSlashConfig`
+
+- **Raised by:** `set_slash_config`, `slash_reporter`.
+- **Cause:** `slash_bps` is zero or above 10,000, or slashing is called before
+  a config is set.
+- **Remedy:** Call `set_slash_config` with 1..=10,000 basis points.
+
+### 11 `DisputeNotConfirmed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The report id has no dispute, or its dispute has not reached the
+  registry rejection quorum.
+- **Remedy:** Wait until `registry.dispute_confirmed(report_id)` is true.
+
+### 12 `InvalidSlashAmount`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The computed slash amount rounds down to zero or overflows `i128`.
+- **Remedy:** Use a reporter with stake large enough for the configured slash
+  fraction.
+
+### 13 `AlreadySlashed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The same report id was already slashed.
+- **Remedy:** Nothing; each report id can be slashed once.
+
 ## Errors from the asset contract
 
 `covered-vault` moves tokens with the asset's SAC, so these SAC codes can
@@ -372,3 +446,12 @@ every contract:
 - **A footprint or archived-entry failure**: the transaction was built without
   restoring an archived entry it needs. Re-simulate and submit what
   simulation returns. See [SPEC.md](SPEC.md#archival-behaviour).
+
+
+## Errors added by #247, #248, #249
+
+- Ledger: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+  `AlreadyGroupMember = 28`, `NotGroupMember = 29`,
+  `CoverageWindowTooShort = 30`.
+- Vault: `EmergencyWithdrawalPending = 9`, `NoEmergencyWithdrawal = 10`,
+  `EmergencyLocked = 11`.

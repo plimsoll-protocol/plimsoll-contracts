@@ -35,7 +35,10 @@ who must sign; reads need no signature.
 | `admin()` | anyone (read) | — |
 | `get_reporter(reporter)` | anyone (read) | — |
 | `get_reporter_metadata(reporter)` | anyone (read) | — |
+| `get_reporter_metadata_hash(reporter)` | anyone (read) | — |
+| `verify_reporter_metadata(reporter, metadata)` | anyone (read) | — |
 | `stake_of(reporter)` | anyone (read) | — |
+| `receipt_balance(reporter)`, `receipt_supply()` | anyone (read) | — |
 | `role_of(reporter)` | anyone (read) | — |
 | `pending_upgrade()` | anyone (read) | — |
 | `set_reporter(reporter, role, name)` | the registry admin | Host auth failure |
@@ -43,6 +46,7 @@ who must sign; reads need no signature.
 | `top_up_stake(reporter, amount)` | the registry admin | Host auth failure; `ReporterNotFound` / `InvalidStakeAmount` after a valid signature |
 | `reduce_stake(reporter, amount)` | the registry admin | Host auth failure; `ReporterNotFound` / `InvalidStakeAmount` / `InsufficientStake` after a valid signature |
 | `update_reporter_metadata(reporter, name, website_uri, contact_hash)` | `reporter` itself, and it must be registered | Host auth failure; `ReporterNotFound` if the signature is valid but the address is not registered |
+| `set_reporter_metadata_hash(reporter, metadata_hash)` | `reporter` itself, and it must be registered | Host auth failure; `ReporterNotFound` if the signature is valid but the address is not registered |
 | `transfer_admin(new_admin)` | the current admin **and** `new_admin` | Host auth failure unless both sign |
 | `propose_upgrade(wasm_hash)` | the registry admin | Host auth failure |
 | `execute_upgrade()` | the registry admin | Host auth failure; `UpgradeNotProposed`, `UpgradeDelayNotElapsed` after a valid signature |
@@ -71,11 +75,10 @@ who must sign; reads need no signature.
 | `deposit(from, amount)` | `from`, with its own funds | Host auth failure; `NotCovered` (`2`) when the asset is not covered under the vault's policy; `InvalidAmount` for a non-positive amount |
 | `request_withdraw(to, amount)` | `to`, for its own balance | Host auth failure; `InsufficientBalance` (`3`) when the balance is too small; `InvalidAmount` for a non-positive amount |
 | `execute_withdraw(to)` | `to`, for its own queued withdrawal | Host auth failure; `NoPendingWithdrawal` (`5`) or `WithdrawalDelayNotElapsed` (`6`) |
-| `set_withdrawal_delay(delay_seconds)` | vault deployer/admin | Host auth failure; `InvalidDelay` (`4`) if the timestamp would overflow |
+| `set_withdrawal_delay(delay_seconds)` | vault deployer/admin | Host auth failure; `InvalidDelay` (`8`) if the timestamp would overflow |
 
 `__constructor` is called once by the deployer when the contract is deployed
-and is not callable afterwards. The deployer supplies the vault admin address
-as a constructor argument.
+and is not callable afterwards. It is the only point at which an admin is set.
 
 ## What "unauthorised" looks like
 

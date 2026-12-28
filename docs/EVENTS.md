@@ -86,6 +86,9 @@ The first supply post on testnet was
 
 ### `reserve_posted`
 
+One `reserve_posted` is emitted for each stored entry of `post_reserves`, in
+entry order.
+
 | | Name | Type |
 | --- | --- | --- |
 | topic 0 | `reserve_posted` | `Symbol` |
@@ -173,6 +176,16 @@ No data map. Raised by `cancel_upgrade`, which clears the pending proposal.
 
 `CCZCBR7MGSW5LGIEUQR5TU5Z7JQWBDEESB3RGPTRPMCBUMOISRPY7GOB` on testnet.
 
+### `max_reporters_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `max_reporters_set` | `Symbol` |
+| data | `max` | `u32` |
+
+Raised by the admin's `set_max_reporters`, which changes the per-asset reporter
+cap enforced by the coverage ledger.
+
 ### `reporter_set`
 
 | | Name | Type |
@@ -204,11 +217,9 @@ No data map. Revocation does not delete the reports a reporter already posted,
 but from that transaction on the coverage ledger stops counting them:
 `coverage`, `is_covered`, `get_report` and `get_reports` skip an auditor or
 transcriber report whose reporter no longer holds the matching role (see
-SPEC.md). No `reserve_posted` or other ledger event is raised for this; a
-reader that wants to mirror `coverage` should do the same as the contract and
-treat the reporter's reports as inactive from this event until a later
-`reporter_set` gives the role back. The indexer leaves the history in place. No
-testnet example: nothing has been revoked on the demo deployment.
+SPEC.md). A key rotation is distinct from revocation: it retains the retired
+key's role for previously posted reports while preventing further posts from
+that key. The indexer leaves the history in place. No testnet example.
 
 ### `reporter_api_key_set`
 
@@ -236,6 +247,51 @@ hash. Verification returns `false` from then on.
 
 Same layout as the coverage ledger's, above. The two are distinct events on
 distinct contracts, so filter on `contract_id` as well as the topic.
+
+### `admin_proposed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_proposed` | `Symbol` |
+| topic 1 | `proposer` | `Address` (account) |
+| topic 2 | `candidate` | `Address` (account) |
+| data | `created_at_ledger` | `u32` |
+
+Raised by `propose_admin` when an active reporter opens a vote to admit a new
+registry admin.
+
+### `admin_vote_cast`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_vote_cast` | `Symbol` |
+| topic 1 | `voter` | `Address` (account) |
+| topic 2 | `candidate` | `Address` (account) |
+| data | `votes` | `u32` |
+
+Raised by `vote_admin` for every accepted vote, including the one that reaches
+quorum.
+
+### `admin_admitted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_admitted` | `Symbol` |
+| topic 1 | `candidate` | `Address` (account) |
+| data | `votes` | `u32` |
+
+Raised by `vote_admin`, after `admin_vote_cast`, when the candidate reaches
+`admin_vote_quorum` and becomes the registry admin.
+
+### `admin_vote_quorum_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_vote_quorum_set` | `Symbol` |
+| data | `quorum` | `u32` |
+
+Raised by `set_admin_vote_quorum` after storing the new number of votes needed
+to admit a new admin.
 
 ### `upgrade_proposed`, `upgrade_executed`, `upgrade_cancelled`
 

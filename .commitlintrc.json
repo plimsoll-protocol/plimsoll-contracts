@@ -4,12 +4,14 @@
     "type-enum": [2, "always", [
       "feat",
       "fix",
+      "refactor",
       "docs",
       "ci",
       "test",
       "chore",
       "perf",
-      "security"
+      "security",
+      "build"
     ]],
     "scope-enum": [2, "always", [
       "types",

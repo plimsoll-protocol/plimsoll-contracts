@@ -1,5 +1,8 @@
 //! Reporter registry: decides which addresses may post reserve reports and
 //! supply snapshots to the coverage ledger, and in which role.
+//!
+//! Read-only entry points live in [`views`]; shared validation rules live in
+//! the `plimsoll-validation` crate.
 #![no_std]
 
 use plimsoll_types::{
@@ -16,7 +19,7 @@ const MAX_NAME_LEN: u32 = 64;
 
 #[contracttype]
 #[derive(Clone)]
-enum DataKey {
+pub(crate) enum DataKey {
     Admin,
     Reporter(Address),
     Revoked(Address),
@@ -76,6 +79,24 @@ pub struct ReporterApiKeyCleared {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptMinted {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptBurned {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminTransferred {
     #[topic]
     pub new_admin: Address,
@@ -106,14 +127,14 @@ pub struct UpgradeCancelled {
 #[contract]
 pub struct ReporterRegistry;
 
-fn admin(env: &Env) -> Address {
+pub(crate) fn admin(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Admin)
         .expect("admin is set in the constructor")
 }
 
-fn bump_instance(env: &Env) {
+pub(crate) fn bump_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
@@ -199,6 +220,9 @@ impl ReporterRegistry {
     }
 
     pub fn role_of(env: Env, reporter: Address) -> Option<Role> {
+        if Self::is_reporter_suspended(env.clone(), reporter.clone()) {
+            return None;
+        }
         Self::get_reporter(env, reporter).map(|info| info.role)
     }
 
@@ -357,5 +381,9 @@ impl ReporterRegistry {
     }
 }
 
+#[cfg(test)]
+mod slash_test;
+#[cfg(test)]
+mod suspension_test;
 #[cfg(test)]
 mod test;

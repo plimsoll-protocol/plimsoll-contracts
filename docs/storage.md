@@ -48,6 +48,7 @@ Assuming a 5-second ledger close time (`DAY_IN_LEDGERS = 17_280`):
 | `ReportPostedLedger(Address, Tier, Address)` | `persistent` | `u32` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `post_reserve` (write), `reports_at_ledger` (read, via `is_covered_at` and `historical_coverage_bps`); removed by `reclaim_slots` with its report |
 | `Reporters(Address, Tier)` | `persistent` | `Vec<Address>` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `post_reserve` (write & read), `migrate_legacy` (write), `reports_at` (read) |
 | `MinDocUriLen` | `instance` | `u32` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `set_min_doc_uri_len` (write); `min_doc_uri_len` reads it without extending. Absent means `DEFAULT_MIN_DOC_URI_LEN = 10` |
+| `AssetDisputes(Address)` | `persistent` | `Vec<u64>` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `dispute_report` (write), `resolve_dispute` (remove one), `batch_delist` (remove all with their `Dispute` entries) |
 
 ---
 
@@ -58,7 +59,10 @@ Assuming a 5-second ledger close time (`DAY_IN_LEDGERS = 17_280`):
 | `Admin` | `instance` | `Address` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `__constructor`, `set_reporter`, `revoke`, `transfer_admin`, `propose_upgrade`, `execute_upgrade`, `cancel_upgrade`, `pending_upgrade` (if `Some`) |
 | `Reporter(Address)` | `persistent` | `ReporterInfo` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `set_reporter` (write), `get_reporter` & `role_of` (read when `Some`), `reporter_count` (existence check, no extension); removed on `revoke` |
 | `Reporters` | `persistent` | `Vec<Address>` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `set_reporter` & `revoke` (write), `reporter_count` (read); removed when the last reporter is revoked |
+| `Receipt(Address)` | `persistent` | `i128` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `top_up_stake` & `reduce_stake` (write), `receipt_balance` (read when present); removed when the stake reaches `0` or on `revoke` |
+| `ReceiptSupply` | `instance` | `i128` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | Shares `instance()` TTL. Absent means `0` |
 | `PendingUpgrade` | `instance` | `PendingUpgrade` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | Shares `instance()` TTL (`propose_upgrade`, `execute_upgrade` / `cancel_upgrade` remove it, `pending_upgrade` bumps when `Some`) |
+| `ProbationPeriod` | `instance` | `u64` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `set_probation_period` (write), `probation_period` / `is_on_probation` (read). Absent means `0` |
 
 ---
 
@@ -68,3 +72,12 @@ Assuming a 5-second ledger close time (`DAY_IN_LEDGERS = 17_280`):
 | --- | --- | --- | --- | --- |
 | `Config` | `instance` | `VaultConfig` | `INSTANCE_THRESHOLD` (`518_400`) → `INSTANCE_EXTEND_TO` (`1_555_200`) | `__constructor`, `deposit` (note: `withdraw`, `balance`, `config`, `can_deposit` read `Config` without extending instance TTL) |
 | `Balance(Address)` | `persistent` | `i128` | `PERSISTENT_THRESHOLD` (`518_400`) → `PERSISTENT_EXTEND_TO` (`1_555_200`) | `deposit` (read & write), `withdraw` (read & write when non-zero; removed when balance reaches `0`), `balance` (read when `Some`) |
+
+
+## Storage added by #247, #248, #249, #250
+
+- Ledger persistent: `AssetGroup(group)`, `GroupIndex`. Instance:
+  `MinCoverageWindow`.
+- Vault instance: `EmergencyWithdrawal`.
+- Registry persistent: `LastReportLedger(reporter)`. Instance:
+  `ScoreDecayLedgers`.

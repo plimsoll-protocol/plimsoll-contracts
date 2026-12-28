@@ -13,6 +13,32 @@
       }
     },
     {
+      "name": "asset_tagged",
+      "topics": [
+        "asset_tagged",
+        "<contract>"
+      ],
+      "data": {
+        "tag": 1
+      }
+    },
+    {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {
+        "hook": "<account>"
+      }
+    },
+    {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {}
+    },
+    {
       "name": "supply_posted",
       "topics": [
         "supply_posted",
@@ -52,6 +78,22 @@
         "as_of": 1700000000,
         "doc_hash": "<bytes32>",
         "doc_uri": "<string>",
+        "reporter": "<account>"
+      }
+    },
+    {
+      "name": "reserve_amended",
+      "topics": [
+        "reserve_amended",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "amount": 9850000000,
+        "as_of": 1700000000,
+        "doc_hash": "<bytes32>",
+        "doc_uri": "<string>",
+        "previous_amount": 9900000000,
         "reporter": "<account>"
       }
     },

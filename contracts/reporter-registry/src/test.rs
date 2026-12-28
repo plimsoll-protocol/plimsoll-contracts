@@ -34,19 +34,31 @@ fn setup() -> (Env, Address, ReporterRegistryClient<'static>) {
 }
 
 #[test]
-fn constructor_sets_admin() {
-    let (_env, admin, client) = setup();
-    assert_eq!(client.admin(), admin);
+fn reporter_lifecycle_and_views() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let name = String::from_str(&env, "Acme Audit");
+    client.set_reporter(&reporter, &Role::Auditor, &name);
+    assert_eq!(client.role_of(&reporter), Some(Role::Auditor));
+    assert_eq!(client.get_reporter(&reporter).unwrap().name, name);
+    assert_eq!(client.reporter_count(), 1);
+    assert_eq!(client.reporters(&0, &10).len(), 1);
+    assert_eq!(client.access_tier(&reporter), Some(RegistryRole::Reporter));
+    client.assign_role(&reporter, &RegistryRole::Admin);
+    assert_eq!(client.access_tier(&reporter), Some(RegistryRole::Admin));
+    client.revoke(&reporter);
+    assert_eq!(client.role_of(&reporter), None);
+    assert_eq!(client.reporter_count(), 0);
 }
 
 #[test]
-fn set_reporter_stores_role_and_name() {
-    let (env, admin, client) = setup();
-    let auditor = Address::generate(&env);
+fn metadata_stake_expiry_name_and_roles() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
     client.set_reporter(
-        &auditor,
-        &Role::Auditor,
-        &String::from_str(&env, "Acme Audit LLP"),
+        &reporter,
+        &Role::Transcriber,
+        &String::from_str(&env, "vol"),
     );
 
     assert_eq!(env.auths()[0].0, admin);
@@ -305,6 +317,8 @@ fn set_reporter_api_key_for_unknown_reporter_fails() {
         client.try_set_reporter_api_key(&who, &hash),
         Err(Ok(RegistryError::ReporterNotFound.into()))
     );
+    client.batch_register(&entries);
+    assert_eq!(client.reporter_count(), 3);
 }
 
 #[test]

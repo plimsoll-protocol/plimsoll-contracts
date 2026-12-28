@@ -18,10 +18,12 @@ struct Fixture {
     env: Env,
     vault: CoveredVaultClient<'static>,
     ledger: LedgerClient<'static>,
+    registry: ReporterRegistryClient<'static>,
     token: TokenClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
+    auditor: Address,
     user: Address,
 }
 
@@ -30,11 +32,11 @@ fn setup() -> Fixture {
     env.mock_all_auths();
     env.ledger().set_timestamp(T0);
     env.ledger().set_sequence_number(1_000);
-
     let admin = Address::generate(&env);
+    let vault_admin = Address::generate(&env);
     let registry_id = env.register(ReporterRegistry, (admin.clone(),));
     let registry = ReporterRegistryClient::new(&env, &registry_id);
-    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id));
+    let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id.clone()));
     let ledger = LedgerClient::new(&env, &ledger_id);
 
     // The SAC admin is a contract address; the asset's issuer is the G-account
@@ -56,40 +58,40 @@ fn setup() -> Fixture {
         CoveredVault,
         (ledger_id, sac.clone(), 10_000u32, DAY, Tier::IssuerSigned),
     );
+    registry.set_slash_authority(&vault_id);
     let vault = CoveredVaultClient::new(&env, &vault_id);
-
     let user = Address::generate(&env);
     StellarAssetClient::new(&env, &sac).mint(&user, &(1_000 * UNIT));
     let token = TokenClient::new(&env, &sac);
-
     Fixture {
         env,
         vault,
         ledger,
+        registry,
         token,
         sac,
         issuer,
         poster,
+        auditor,
         user,
     }
 }
 
-fn report(f: &Fixture, supply: i128, reserves: i128) {
-    let seq = f.env.ledger().sequence();
+fn open_gate(f: &Fixture) {
     f.ledger.post_supply(
         &f.poster,
-        &f.sac,
-        &supply,
-        &seq,
+        &f.token.address,
+        &(100 * UNIT),
+        &f.env.ledger().sequence(),
         &BytesN::from_array(&f.env, &[1; 32]),
     );
     f.ledger.post_reserve(
         &f.issuer,
-        &f.sac,
-        &reserves,
-        &f.env.ledger().timestamp(),
+        &f.token.address,
+        &(100 * UNIT),
+        &T0,
         &BytesN::from_array(&f.env, &[2; 32]),
-        &String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+        &String::from_str(&f.env, "https://example.org/reserve.pdf"),
     );
 }
 
@@ -153,6 +155,23 @@ fn withdraw_more_than_balance_fails() {
 #[test]
 fn zero_amounts_rejected() {
     let f = setup();
+    assert!(!f.vault.can_deposit());
+    assert_eq!(
+        f.vault.try_deposit(&f.user, &UNIT),
+        Err(Ok(VaultError::NotCovered.into()))
+    );
+    open_gate(&f);
+    assert!(f.vault.can_deposit());
+    assert_eq!(f.vault.deposit(&f.user, &(40 * UNIT)), 40 * UNIT);
+    assert_eq!(f.vault.balance(&f.user), 40 * UNIT);
+    assert_eq!(f.vault.get_balance(), 40 * UNIT);
+    assert_eq!(f.vault.withdraw(&f.user, &(10 * UNIT)), 30 * UNIT);
+    // Large withdrawal needs the approver's auth (mock_all_auths allows it).
+    assert_eq!(f.vault.withdraw(&f.user, &(30 * UNIT)), 0);
+    assert_eq!(
+        f.vault.try_withdraw(&f.user, &1),
+        Err(Ok(VaultError::InsufficientBalance.into()))
+    );
     assert_eq!(
         f.vault.try_deposit(&f.user, &0),
         Err(Ok(VaultError::InvalidAmount.into()))
