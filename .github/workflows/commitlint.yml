@@ -12,7 +12,7 @@ jobs:
     # URLs and a compatibility table that cannot be wrapped, so
     # body-max-line-length fails on every bump and nobody can rewrite it.
     # The squash subject is still linted when the pull request lands on main.
-    if: github.actor != 'dependabot[bot]'
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
