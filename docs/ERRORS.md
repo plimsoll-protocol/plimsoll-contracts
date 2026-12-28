@@ -239,6 +239,8 @@ when several apply the caller sees the first:
 | `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
 | `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
+| `delist_asset` | auth, `AssetNotListed`, `ReportersNotWithdrawn` |
+| `batch_delist` | auth, `AssetNotListed`, `ReportersNotWithdrawn` |
 | `enable_native_supply` | auth, `AssetNotListed` |
 | `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 

@@ -214,83 +214,45 @@ fn set_balance(env: &Env, who: &Address, amount: i128) {
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
 }
 
-fn reserve_whitelist_enabled(env: &Env) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::ReserveWhitelistEnabled)
-        .unwrap_or(false)
-}
-
-fn is_approved_reserve(env: &Env, asset: &Address) -> bool {
-    let key = DataKey::ApprovedReserve(asset.clone());
-    let approved = env.storage().persistent().get::<_, bool>(&key);
-    if approved.is_some() {
+fn read_bond(env: &Env, reporter: &Address) -> Option<BondRecord> {
+    let key = DataKey::Bond(reporter.clone());
+    let bond = env.storage().persistent().get::<_, BondRecord>(&key);
+    if bond.is_some() {
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
-    approved.unwrap_or(false)
+    bond
 }
 
-/// Whether a deposit of the configured asset passes the denomination
-/// whitelist: always while it is disabled (the pre-whitelist behaviour),
-/// only for an approved asset once an admin enables it.
-fn reserve_asset_accepted(env: &Env, cfg: &VaultConfig) -> bool {
-    !reserve_whitelist_enabled(env) || is_approved_reserve(env, &cfg.asset)
-}
-
-fn read_reserve_snapshots(env: &Env) -> Vec<ReserveSnapshot> {
-    let key = DataKey::ReserveSnapshots;
-    let snapshots = env
-        .storage()
-        .persistent()
-        .get::<_, Vec<ReserveSnapshot>>(&key);
-    if snapshots.is_some() {
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
-    }
-    snapshots.unwrap_or_else(|| Vec::new(env))
-}
-
-/// Record the vault's current token balance as a reserve snapshot. A second
-/// record in the same ledger replaces the first, so the ring holds the last
-/// state of each of the most recent `MAX_RESERVE_SNAPSHOTS` ledgers that saw
-/// a balance change or an admin record.
-fn record_reserve_snapshot(env: &Env, cfg: &VaultConfig) -> ReserveSnapshot {
-    let snapshot = ReserveSnapshot {
-        asset: cfg.asset.clone(),
-        total_reserves: token::TokenClient::new(env, &cfg.asset)
-            .balance(&env.current_contract_address()),
-        ledger: env.ledger().sequence(),
-        timestamp: env.ledger().timestamp(),
-    };
-    let existing = read_reserve_snapshots(env);
-    let mut snapshots = Vec::new(env);
-    for entry in existing.iter() {
-        if entry.ledger != snapshot.ledger {
-            snapshots.push_back(entry);
+fn write_bond(env: &Env, reporter: &Address, bond: Option<&BondRecord>) {
+    let key = DataKey::Bond(reporter.clone());
+    match bond {
+        Some(record) => {
+            env.storage().persistent().set(&key, record);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         }
+        None => env.storage().persistent().remove(&key),
     }
-    snapshots.push_back(snapshot.clone());
-    while snapshots.len() > MAX_RESERVE_SNAPSHOTS {
-        snapshots.remove(0);
+}
+
+/// A reporter is dark when their latest reserve report for the vault asset is
+/// older than `max_age` seconds. A reporter who has never posted gets the same
+/// grace window measured from when the bond was locked. A paused ledger freezes
+/// the test, because no reporter can post while posting is paused.
+fn reporter_is_dark(env: &Env, cfg: &VaultConfig, reporter: &Address, bond: &BondRecord) -> bool {
+    let ledger = CoverageLedgerClient::new(env, &cfg.ledger);
+    if ledger.is_paused() {
+        return false;
     }
-    env.storage()
-        .persistent()
-        .set(&DataKey::ReserveSnapshots, &snapshots);
-    env.storage().persistent().extend_ttl(
-        &DataKey::ReserveSnapshots,
-        PERSISTENT_THRESHOLD,
-        PERSISTENT_EXTEND_TO,
-    );
-    ReserveSnapshotRecorded {
-        asset: snapshot.asset.clone(),
-        total_reserves: snapshot.total_reserves,
-        ledger: snapshot.ledger,
-    }
-    .publish(env);
-    snapshot
+    let now = env.ledger().timestamp();
+    let last_active = match ledger.reporter_last_post(reporter, &cfg.asset) {
+        Some(posted_at) => posted_at.max(bond.locked_at),
+        None => bond.locked_at,
+    };
+    now.saturating_sub(last_active) > cfg.max_age
 }
 
 #[contractimpl]

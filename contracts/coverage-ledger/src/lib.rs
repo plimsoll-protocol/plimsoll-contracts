@@ -610,11 +610,7 @@ fn counts(env: &Env, registry: &RegistryClient, sac: &Address, report: &ReserveR
 /// A bitmask tracks rejected positions; `candidates` is never mutated.
 /// We have at most 3 tiers × (1 legacy + MAX_REPORTERS_PER_TIER) = 15
 /// entries, so a u32 bitmask is always sufficient.
-fn pick_counting(
-    env: &Env,
-    sac: &Address,
-    candidates: Vec<ReserveReport>,
-) -> Option<ReserveReport> {
+fn pick_counting(env: &Env, candidates: Vec<ReserveReport>) -> Option<ReserveReport> {
     let registry = RegistryClient::new(env, &registry(env));
     let n = candidates.len();
     let mut skip: u32 = 0;
@@ -650,7 +646,7 @@ fn pick_counting(
 
 /// The freshest counting report at `tier`.
 fn freshest_at(env: &Env, sac: &Address, tier: Tier) -> Option<ReserveReport> {
-    pick_counting(env, sac, reports_at(env, sac, tier))
+    pick_counting(env, reports_at(env, sac, tier))
 }
 
 fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport> {
@@ -1323,7 +1319,7 @@ impl CoverageLedger {
         let mut out = Vec::new(&env);
         for tier in Tier::ALL_DESC {
             for report in reports_at(&env, &sac, tier).iter() {
-                if counts(&env, &registry, &sac, &report) {
+                if counts(&registry, &report) {
                     out.push_back(report);
                 }
             }

@@ -363,6 +363,16 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.transfer_admin(&next_admin);
     events.extend(take(&f.env, &f.ledger_id));
 
+    // Every counting reporter retracts first, then the admin delists the asset.
+    f.ledger.retract_reserve(&f.issuer, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.transcriber, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.delist_asset(&f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+
     let wasm_hash = f
         .env
         .deployer()

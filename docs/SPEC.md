@@ -401,6 +401,18 @@ Rules:
   `CODE:ISSUER`; the code and issuer are parsed from it, so nobody can list a
   look-alike token under a real issuer's name. Native XLM (`name() ==
   "native"`) is rejected: it has no issuer and no reserves.
+- `delist_asset` and `batch_delist` are admin-gated. Every reporter whose
+  stored figure still counts must first call `retract_reserve`; while one
+  remains, the call fails with `ReportersNotWithdrawn`. A report from a
+  revoked or re-roled reporter does not count and does not block. Delisting
+  removes the asset record, supply snapshot, native-supply opt-in, every
+  stored report and reporter index entry, the asset's own alias and any alias
+  pointing at it, and takes the asset out of the `Assets` index. All counting
+  reporters must have retracted, so no live figure disappears silently. The
+  same SAC can be listed again afterwards with `list_asset`. `batch_delist`
+  checks every asset before it removes any, ignores duplicate addresses, and
+  reverts the whole batch if any asset is unlisted or still has a counting
+  reporter.
 - `post_reserve` tier resolution: if `reporter == asset.issuer` the tier is
   `IssuerSigned` (the classic issuer account signs the Soroban auth entry).
   Otherwise the registry role decides: `Auditor → AuditorSigned`,
@@ -877,17 +889,29 @@ transaction back, and a rolled-back transaction keeps no events. A keeper
 therefore cannot learn about a coverage drop from a refused deposit, only from
 the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 
-**Stake lock.** The vault can lock an account's stake (its vault balance)
-while a dispute is pending. The lock is stored under `Lock(Address)`
-(persistent, TTL extended on write and read) as the Unix timestamp at which
-it expires. `lock_stake` sets `until = now + duration_secs` and overwrites an
-yearlier lock, so an admin can extend a lock; `duration_secs` must be positive.
-While `now < until`, `withdraw` fails with `StakeLocked`; deposits are not
-affected. At or after `until` the lock no longer blocks withdrawal.
-`unlock_stake` lifts the lock early and fails with `NotLocked` when the
-account has no lock entry. The vault has no separate admin: the ledger's
-admin (from `coverage-ledger.admin()`) authorises lock operations. Withdrawals
-remain possible for every account that is not locked.
+### Coverage bond
+
+A reporter locks a coverage bond in the vault to back its promise to keep
+posting reserve figures for the vault's asset. `lock_bond(reporter, amount)`
+requires the reporter's auth, transfers `amount` of the vault asset from the
+reporter into the vault, and adds it to the reporter's `Bond(Address)` entry; a
+second call tops up the same bond and keeps the original lock time. The bond is
+separate from deposit `Balance` entries, so `withdraw` and `deposit` never
+touch it.
+
+A reporter has gone dark when the coverage ledger's
+`reporter_last_post(reporter, asset)` is older than `max_age` seconds (the same
+`max_age` the vault uses for coverage), or, when the reporter has never posted
+for the asset, more than `max_age` seconds after the bond was locked. A reporter
+within the window, exactly at the boundary, is not dark. While the ledger is
+paused the test is frozen and nobody is dark, because posting is paused too.
+
+`withdraw_bond(reporter)` returns the whole bond to the reporter when they are
+not dark; once dark it fails with `ReporterDark`, so the bond cannot be pulled
+out ahead of a forfeiture. `forfeit_bond(reporter)` is permissionless: anyone
+may call it once the reporter is dark, and the vault transfers the bond to its
+configured `approver`. `bond_of` returns the locked amount (zero when none),
+and `is_reporter_dark` reports the condition (false without a bond).
 
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
 `InsufficientBalance = 3`, `InvalidThreshold = 4`. Causes and remedies, and the
@@ -1009,6 +1033,9 @@ asset-contract errors a vault call can surface:
 | Lending pool refuses an under-backed asset | `coverage-ledger.is_covered` (see `covered-vault`) |
 | Front end shows whether the vault is taking deposits | `covered-vault.can_deposit` |
 | Keeper restates reserves after the vault reports a coverage drop | `covered-vault.deposit` (emits `coverage_dropped`) |
+| Maintainer delists an asset after reporters withdraw | `coverage-ledger.delist_asset`, `batch_delist` |
+| Reporter locks or reclaims a coverage bond | `covered-vault.lock_bond`, `withdraw_bond` |
+| Keeper forfeits a bond after a reporter goes dark | `covered-vault.forfeit_bond` |
 
 ## Out of scope for v0.1
 
