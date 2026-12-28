@@ -415,7 +415,6 @@ impl CoveredVault {
             approver,
             large_withdrawal_threshold,
         };
-        env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().set(&DataKey::Admin, &admin);
         audit::record(&env, AuditAction::Initialized, &cfg.admin, 0);
         bump_instance(&env);
@@ -666,6 +665,7 @@ impl CoveredVault {
         available_at
     }
 
+    /// Execute a queued withdrawal after its delay has elapsed.
     pub fn execute_withdraw(env: Env, to: Address) -> i128 {
         to.require_auth();
         require_not_paused(&env);
@@ -903,6 +903,7 @@ impl CoveredVault {
         requester.require_auth();
         audit::record(&env, AuditAction::WithdrawalQueued, &requester, amount);
         add_withdrawal_request(&env, requester, amount, unlock_ledger);
+        bump_instance(&env);
     }
 
     pub fn get_withdrawal_queue(
@@ -934,6 +935,9 @@ impl CoveredVault {
         };
         new_admin.require_auth();
         let old_admin = admin(&env);
+        let mut cfg = config(&env);
+        cfg.admin = new_admin.clone();
+        env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         let mut cfg = config(&env);
         cfg.admin = new_admin.clone();

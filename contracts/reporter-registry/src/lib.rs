@@ -914,6 +914,7 @@ impl ReporterRegistry {
 
     pub fn batch_deregister(env: Env, addresses: Vec<Address>) {
         admin(&env).require_auth();
+        let mut removed_any = false;
         for reporter in addresses.iter() {
             if env
                 .storage()

@@ -36,6 +36,7 @@ mod ledger {
 // The generated vault client mirrors the 8-argument constructor.
 #[allow(clippy::too_many_arguments)]
 mod vault {
+    #![allow(clippy::too_many_arguments)]
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/covered_vault.wasm");
 }
 
