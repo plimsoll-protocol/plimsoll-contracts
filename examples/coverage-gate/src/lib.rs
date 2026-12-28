@@ -51,9 +51,8 @@ fn policy(env: &Env) -> Policy {
         .expect("policy is set in the constructor")
 }
 
-/// One cross-contract call. `is_covered` never fails: every reason the asset
-/// might not qualify (no figures, stale figures, too weak a signer, not
-/// enough reserves) comes back as `false`.
+/// One cross-contract call. Returns true only when `is_covered` returns
+/// `Covered`; `Stale` and `Uncovered` both block acceptance.
 fn covered(env: &Env, p: &Policy) -> bool {
     CoverageLedgerClient::new(env, &p.ledger).is_covered(
         &p.asset,

@@ -2,13 +2,48 @@
   "contract": "covered-vault",
   "events": [
     {
-      "name": "min_deposit_updated",
+      "name": "reserve_approval_changed",
       "topics": [
-        "min_deposit_updated"
+        "reserve_approval_changed",
+        "<contract>"
       ],
       "data": {
-        "new_min_deposit": 50000000,
-        "old_min_deposit": 0
+        "approved": "True"
+      }
+    },
+    {
+      "name": "reserve_whitelist_toggled",
+      "topics": [
+        "reserve_whitelist_toggled"
+      ],
+      "data": {
+        "enabled": "True"
+      }
+    },
+    {
+      "name": "paused",
+      "topics": [
+        "paused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "unpaused",
+      "topics": [
+        "unpaused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "fee_set",
+      "topics": [
+        "fee_set",
+        "<account>"
+      ],
+      "data": {
+        "fee_bps": 250
       }
     },
     {
@@ -18,7 +53,63 @@
         "<account>"
       ],
       "data": {
-        "amount": 400000000
+        "amount": 400000000,
+        "balance_after": 390000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 390000000
+      }
+    },
+    {
+      "name": "fee_charged",
+      "topics": [
+        "fee_charged",
+        "<account>",
+        "<account>"
+      ],
+      "data": {
+        "fee": 10000000,
+        "net": 390000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 390000000
+      }
+    },
+    {
+      "name": "reserve_approval_changed",
+      "topics": [
+        "reserve_approval_changed",
+        "<contract>"
+      ],
+      "data": {
+        "approved": "False"
+      }
+    },
+    {
+      "name": "withdrawal_queued",
+      "topics": [
+        "withdrawal_queued",
+        "<account>"
+      ],
+      "data": {
+        "amount": 100000000,
+        "available_at": 1700000000
       }
     },
     {
@@ -28,38 +119,76 @@
         "<account>"
       ],
       "data": {
-        "amount": 100000000
+        "amount": 100000000,
+        "balance_after": 290000000
       }
     },
     {
-      "name": "reserve_locked",
+      "name": "reserve_snapshot_recorded",
       "topics": [
-        "reserve_locked",
-        "<account>"
+        "reserve_snapshot_recorded",
+        "<contract>"
       ],
       "data": {
-        "amount": 200000000,
-        "unlock_at": 1700086400
+        "ledger": 1000,
+        "total_reserves": 290000000
       }
     },
     {
-      "name": "reserve_matured",
+      "name": "vault_admin_proposed",
       "topics": [
-        "reserve_matured",
+        "vault_admin_proposed",
         "<account>"
       ],
+      "data": {}
+    },
+    {
+      "name": "vault_admin_transferred",
+      "topics": [
+        "vault_admin_transferred",
+        "<account>",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
       "data": {
-        "amount": 200000000
+        "new_floor_bps": 10500,
+        "old_floor_bps": 10000
       }
     },
     {
-      "name": "withdrawn",
+      "name": "asset_at_risk",
       "topics": [
-        "withdrawn",
-        "<account>"
+        "asset_at_risk",
+        "<contract>"
       ],
       "data": {
-        "amount": 200000000
+        "bps": 10000
+      }
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
+      "data": {
+        "new_floor_bps": 9000,
+        "old_floor_bps": 10500
+      }
+    },
+    {
+      "name": "asset_recovered",
+      "topics": [
+        "asset_recovered",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000
       }
     }
   ]
