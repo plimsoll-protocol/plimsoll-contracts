@@ -8,6 +8,11 @@ on:
 jobs:
   commitlint:
     name: conventional commits
+    # Dependabot writes the body from the dependency's release notes: long
+    # URLs and a compatibility table that cannot be wrapped, so
+    # body-max-line-length fails on every bump and nobody can rewrite it.
+    # The squash subject is still linted when the pull request lands on main.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
