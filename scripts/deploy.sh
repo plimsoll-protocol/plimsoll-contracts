@@ -30,6 +30,9 @@ ASSET_SAC=${ASSET_SAC:-}
 MIN_BPS=${MIN_BPS:-10000}
 MAX_AGE=${MAX_AGE:-604800}
 MIN_TIER=${MIN_TIER:-2}
+# Withdrawals at or below this many stroops skip the secondary approver.
+# Defaults high so the demo vault's ordinary withdrawals do not need it.
+LARGE_WITHDRAWAL_THRESHOLD=${LARGE_WITHDRAWAL_THRESHOLD:-1000000000000}
 
 cd "$(dirname "$0")/.."
 

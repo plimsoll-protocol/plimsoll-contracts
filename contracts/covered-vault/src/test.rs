@@ -298,7 +298,8 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
     // any other contract call.
     let events = env.events().all().filter_by_contract(&vault_id);
     let events = events.events();
-    assert_eq!(events.len(), 2);
+    // deposited, reserve_snapshot_recorded, coverage_dropped
+    assert_eq!(events.len(), 3);
     let (topics, data) = decode_event(&env, events.last().unwrap());
     let expected: Vec<Val> = (Symbol::new(&env, "coverage_dropped"), sac.clone()).into_val(&env);
     assert_eq!(topics, expected);
@@ -310,16 +311,23 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
 }
 
 #[test]
-fn a_covered_deposit_publishes_only_deposited() {
+fn a_covered_deposit_publishes_deposited_and_a_snapshot() {
     let f = setup();
     report(&f, 1_000 * UNIT, 1_000 * UNIT);
     f.vault.deposit(&f.user, &(100 * UNIT));
 
     let events = f.env.events().all().filter_by_contract(&f.vault.address);
     let events = events.events();
-    assert_eq!(events.len(), 1);
-    let (topics, _) = decode_event(&f.env, events.last().unwrap());
+    assert_eq!(events.len(), 2);
+    let (topics, _) = decode_event(&f.env, events.first().unwrap());
     let expected: Vec<Val> = (Symbol::new(&f.env, "deposited"), f.user.clone()).into_val(&f.env);
+    assert_eq!(topics, expected);
+    let (topics, _) = decode_event(&f.env, events.last().unwrap());
+    let expected: Vec<Val> = (
+        Symbol::new(&f.env, "reserve_snapshot_recorded"),
+        f.sac.clone(),
+    )
+        .into_val(&f.env);
     assert_eq!(topics, expected);
 }
 

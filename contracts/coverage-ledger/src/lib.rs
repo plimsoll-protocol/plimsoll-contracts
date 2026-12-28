@@ -3,6 +3,9 @@
 //! contract that asks.
 #![no_std]
 
+mod pagination;
+
+use plimsoll_types::PROTOCOL_VERSION;
 use plimsoll_types::{
     coverage_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo, DiversityScore,
     PendingUpgrade, RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot,
@@ -14,6 +17,7 @@ use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
     Address, BytesN, ContractExecutable, Env, Executable, String, Vec,
 };
+use soroban_sdk::{Map, TryFromVal, Val};
 
 const MAX_URI_LEN: u32 = 256;
 /// Longest SAC name: 12-char code + ':' + 56-char G-address.
@@ -35,6 +39,23 @@ pub const MAX_PAIRS_PER_CALL: u32 = 50;
 /// penalised by `reporter_diversity` (80%).
 pub const DIVERSITY_THRESHOLD_BPS: u32 = 8_000;
 
+/// Coverage queries accept any window until the admin sets a floor. Zero
+/// means no floor, so an unconfigured ledger behaves as before.
+pub const DEFAULT_MIN_COVERAGE_WINDOW: u64 = 0;
+
+/// A bundle of related assets judged under one shared coverage policy, so a
+/// consumer can ask "is this basket backed?" in a single call instead of
+/// querying each member and combining the answers itself.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroup {
+    pub group: Symbol,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub members: Vec<Address>,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -43,19 +64,14 @@ enum DataKey {
     PendingUpgrade,
     Asset(Address),
     Supply(Address),
-    /// v0.1 layout, one report per tier. Read until migrated, never written.
     Report(Address, Tier),
-    /// The latest report from one reporter at one tier: (sac, tier, reporter).
     ReportBy(Address, Tier, Address),
-    /// Reporters with a `ReportBy` entry at (sac, tier), in first-post order.
     Reporters(Address, Tier),
     /// Incident switch. Absent means not paused.
     Paused,
-    /// The SEP-41 token whose `total_supply()` replaces the posted snapshot.
     NativeSupply(Address),
     /// Maps a deprecated asset SAC to its successor SAC (at most one hop).
     Alias(Address),
-    /// Index of all listed asset SACs, in listing order.
     Assets,
     /// Maximum ledgers between a reporter's posts; zero disables enforcement.
     ReportCadenceLedgers,
@@ -123,6 +139,22 @@ pub struct ReservePosted {
     pub doc_uri: String,
 }
 
+/// A reserve figure restated by delta: `amount_after` is the full figure
+/// now stored (also carried by the `reserve_posted` event in the same
+/// transaction); `delta` is the signed change the reporter submitted.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveDeltaPosted {
+    #[topic]
+    pub sac: Address,
+    #[topic]
+    pub tier: Tier,
+    pub delta: i128,
+    pub amount_after: i128,
+    pub reporter: Address,
+    pub as_of: u64,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReserveRetracted {
@@ -132,6 +164,47 @@ pub struct ReserveRetracted {
     pub tier: Tier,
     pub reporter: Address,
     pub as_of: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupCreated {
+    #[topic]
+    pub group: Symbol,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupMemberAdded {
+    #[topic]
+    pub group: Symbol,
+    #[topic]
+    pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupMemberRemoved {
+    #[topic]
+    pub group: Symbol,
+    #[topic]
+    pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetGroupDissolved {
+    #[topic]
+    pub group: Symbol,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinCoverageWindowUpdated {
+    pub min_max_age: u64,
 }
 
 #[contractevent]
@@ -221,6 +294,30 @@ fn bump_instance(env: &Env) {
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
 }
 
+fn resolve_alias_chain(env: &Env, sac: &Address, max_depth: u32) -> Result<Address, LedgerError> {
+    let mut current = sac.clone();
+    let mut visited: Vec<Address> = Vec::new(env);
+    for _ in 0..max_depth {
+        let alias = read_persistent::<Address>(env, &DataKey::Alias(current.clone()));
+        match alias {
+            Some(a) => {
+                // Check for cycle: if the alias points to an already-visited address
+                if visited.contains(&a) || a == current {
+                    return Err(LedgerError::AliasCycle);
+                }
+                visited.push_back(current.clone());
+                current = a;
+            }
+            None => {
+                // No alias found: we've reached the canonical asset
+                return Ok(current);
+            }
+        }
+    }
+    // Exceeded max depth without resolving to a canonical asset
+    Err(LedgerError::AliasMaxDepthExceeded)
+}
+
 fn pending(env: &Env) -> Option<PendingUpgrade> {
     env.storage().instance().get(&DataKey::PendingUpgrade)
 }
@@ -232,6 +329,33 @@ fn paused_flag(env: &Env) -> bool {
         .unwrap_or(false)
 }
 
+/// The ceiling a new report's coverage must not exceed.
+fn max_coverage_bps(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MaxCoverageBps)
+        .unwrap_or(DEFAULT_MAX_COVERAGE_BPS)
+}
+
+/// The shortest `max_age` a coverage query may ask for. Zero disables the
+/// floor.
+fn configured_min_coverage_window(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MinCoverageWindow)
+        .unwrap_or(DEFAULT_MIN_COVERAGE_WINDOW)
+}
+
+/// Refuse a window narrower than the admin's floor. A very small `max_age`
+/// makes almost any asset read as stale, which a consumer can misread as a
+/// coverage failure; the floor lets an operator rule out windows their
+/// reporting cadence cannot satisfy.
+fn require_coverage_window(env: &Env, max_age: u64) {
+    if max_age < configured_min_coverage_window(env) {
+        panic_with_error!(env, LedgerError::CoverageWindowTooShort);
+    }
+}
+
 /// Stop a write at the door while the incident switch is on. Checked after
 /// authentication and before every other write error, so the pause is the
 /// reason callers see.
@@ -239,6 +363,11 @@ fn require_not_paused(env: &Env) {
     if paused_flag(env) {
         panic_with_error!(env, LedgerError::Paused);
     }
+}
+
+/// Returns `true` when every byte of `hash` is zero (an uncomputed hash).
+fn is_zero_hash(hash: &BytesN<32>) -> bool {
+    hash.to_array() == [0u8; 32]
 }
 
 fn read_persistent<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
@@ -252,6 +381,29 @@ fn read_persistent<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
             .extend_ttl(key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     value
+}
+
+/// Decode a stored report. A report stored before `protocol_version` existed
+/// has no such key, and the derived decoder traps on a missing field, so the
+/// key is filled in with `0` first.
+fn decode_report(env: &Env, mut stored: Map<Symbol, Val>) -> ReserveReport {
+    let version = Symbol::new(env, "protocol_version");
+    if !stored.contains_key(version.clone()) {
+        stored.set(version, 0u32.into());
+    }
+    ReserveReport::try_from_val(env, &stored.to_val())
+        .unwrap_or_else(|_| unreachable!("only reports are stored under report keys"))
+}
+
+/// [`read_persistent`] for a report key. Every report read goes through here,
+/// so that reports of any age decode.
+fn read_report(env: &Env, key: &DataKey) -> Option<ReserveReport> {
+    read_persistent(env, key).map(|stored| decode_report(env, stored))
+}
+
+/// [`read_or_peek`] for a report key.
+fn read_or_peek_report(env: &Env, key: &DataKey, peek_only: bool) -> Option<ReserveReport> {
+    read_or_peek(env, key, peek_only).map(|stored| decode_report(env, stored))
 }
 
 fn write_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
@@ -333,11 +485,7 @@ fn reports_at(env: &Env, sac: &Address, tier: Tier) -> Vec<ReserveReport> {
 /// report is ever read twice.
 fn migrate_legacy(env: &Env, sac: &Address, tier: Tier) {
     let legacy_key = DataKey::Report(sac.clone(), tier);
-    if let Some(legacy) = env
-        .storage()
-        .persistent()
-        .get::<_, ReserveReport>(&legacy_key)
-    {
+    if let Some(legacy) = read_report(env, &legacy_key) {
         let reporter = legacy.reporter.clone();
         write_persistent(
             env,
@@ -501,8 +649,6 @@ fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport
 }
 
 /// Drop index entries, and their reports, whose reporter no longer counts.
-/// Called only when a tier is full, so a revoked reporter cannot hold a slot
-/// against a working one.
 fn reclaim_slots(
     env: &Env,
     registry: &RegistryClient,
@@ -595,6 +741,9 @@ impl CoverageLedger {
         if amount < 0 {
             panic_with_error!(&env, LedgerError::InvalidAmount);
         }
+        if is_zero_hash(&breakdown_hash) {
+            panic_with_error!(&env, LedgerError::InvalidHash);
+        }
         let current_ledger = env.ledger().sequence();
         if ledger > current_ledger {
             panic_with_error!(&env, LedgerError::FutureLedger);
@@ -635,6 +784,49 @@ impl CoverageLedger {
         reporter: Address,
         sac: Address,
         amount: i128,
+        as_of: u64,
+        doc_hash: BytesN<32>,
+        doc_uri: String,
+    ) -> Tier {
+        reporter.require_auth();
+        post_reserve_inner(&env, reporter, sac, amount, as_of, doc_hash, doc_uri)
+    }
+
+    /// Restate the reporter's reserve figure for `sac` by a signed change
+    /// since their last report, instead of resubmitting the whole figure.
+    /// The resulting amount goes through exactly the `post_reserve` checks
+    /// (tier, plausibility, staleness, caps, document) and is stored as a
+    /// full report, so readers cannot tell how it was submitted.
+    ///
+    /// The previous figure is the reporter's own latest report at the tier
+    /// they speak at now; a reporter whose role changed has no previous
+    /// figure at the new tier and must post a full figure first.
+    ///
+    /// # Arguments
+    /// * `reporter` - must authorise this call; determines the report's tier
+    /// * `sac` - the listed asset
+    /// * `delta` - signed change in the asset's smallest unit; must be
+    ///   non-zero and must not take the figure below zero
+    /// * `as_of` - as in `post_reserve`
+    /// * `doc_hash` / `doc_uri` - as in `post_reserve`; the document attests
+    ///   the resulting figure, not just the change
+    ///
+    /// # Errors
+    /// * [`LedgerError::NoPreviousReport`] when the reporter has no stored
+    ///   figure for `sac` at their current tier to apply the delta to
+    /// * [`LedgerError::InvalidAmount`] when `delta` is zero, or the result
+    ///   would be negative or overflow
+    /// * every error `post_reserve` can raise for the resulting figure
+    ///
+    /// # Events
+    /// * [`ReservePosted`] with the resulting figure, then
+    ///   [`ReserveDeltaPosted`] with the submitted change
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_reserve_delta(
+        env: Env,
+        reporter: Address,
+        sac: Address,
+        delta: i128,
         as_of: u64,
         doc_hash: BytesN<32>,
         doc_uri: String,
@@ -723,9 +915,16 @@ impl CoverageLedger {
             tier,
             amount,
             as_of,
-            reporter,
             doc_hash,
             doc_uri,
+        );
+        ReserveDeltaPosted {
+            sac,
+            tier: posted_tier,
+            delta,
+            amount_after: amount,
+            reporter,
+            as_of,
         }
         .publish(&env);
         tier
@@ -736,7 +935,7 @@ impl CoverageLedger {
     pub fn retract_reserve(env: Env, reporter: Address, sac: Address) {
         reporter.require_auth();
         let asset = require_listed(&env, &sac);
-        let tier = if reporter == asset.issuer {
+        let tier = if speaks_for_issuer(&env, &sac, &asset.issuer, &reporter) {
             Tier::IssuerSigned
         } else {
             match RegistryClient::new(&env, &registry(&env)).role_of(&reporter) {
@@ -748,7 +947,7 @@ impl CoverageLedger {
 
         migrate_legacy(&env, &sac, tier);
         let report_key = DataKey::ReportBy(sac.clone(), tier, reporter.clone());
-        let report = match read_persistent::<ReserveReport>(&env, &report_key) {
+        let report = match read_report(&env, &report_key) {
             Some(report) if report.reporter == reporter => report,
             _ => panic_with_error!(&env, LedgerError::NoReportToRetract),
         };
@@ -775,12 +974,13 @@ impl CoverageLedger {
         }
         bump_instance(&env);
         ReserveRetracted {
-            sac,
+            sac: sac.clone(),
             tier,
             reporter,
             as_of: report.as_of,
         }
         .publish(&env);
+        notify_coverage_hook(&env, &sac);
     }
 
     pub fn get_asset(env: Env, sac: Address) -> Option<AssetRecord> {
@@ -792,9 +992,11 @@ impl CoverageLedger {
     }
 
     /// Register `new` as the successor of the deprecated asset `old`.
-    /// Both must already be listed. At most one alias hop is ever followed:
-    /// `is_covered(old, ...)` and `coverage(old, ...)` will resolve `old` to
-    /// `new`, but `new`'s own alias (if any) is ignored.
+    /// Both must already be listed. Alias chains are followed transitively:
+    /// `is_covered(old, ...)` and `coverage(old, ...)` resolve `old` through
+    /// `new` and any further alias to the canonical asset, up to
+    /// [`ALIAS_MAX_DEPTH`] hops. A chain that loops or runs longer than that
+    /// resolves to nothing, and those views report no coverage.
     pub fn alias_asset(env: Env, old: Address, new: Address) {
         admin(&env).require_auth();
         if old == new {
@@ -807,7 +1009,8 @@ impl CoverageLedger {
         AssetAliased { old, new }.publish(&env);
     }
 
-    /// The registered successor of `asset`, if one exists.
+    /// The registered successor of `asset`, if one exists. Only the next hop;
+    /// use [`Self::canonical_asset`] to follow the whole chain.
     pub fn get_alias(env: Env, asset: Address) -> Option<Address> {
         read_persistent(&env, &DataKey::Alias(asset))
     }
@@ -849,14 +1052,12 @@ impl CoverageLedger {
             }
         };
         for tier in Tier::ALL_DESC {
-            if let Some(legacy) =
-                read_persistent::<ReserveReport>(&env, &DataKey::Report(asset.clone(), tier))
-            {
+            if let Some(legacy) = read_report(&env, &DataKey::Report(asset.clone(), tier)) {
                 if legacy.reporter == reporter {
                     note(legacy.posted_at);
                 }
             }
-            if let Some(report) = read_persistent::<ReserveReport>(
+            if let Some(report) = read_report(
                 &env,
                 &DataKey::ReportBy(asset.clone(), tier, reporter.clone()),
             ) {
@@ -962,6 +1163,7 @@ impl CoverageLedger {
         max_age: u64,
         min_tier: Tier,
     ) -> CoverageStatus {
+        require_coverage_window(&env, max_age);
         if paused_flag(&env) {
             return CoverageStatus::Paused;
         }
@@ -973,7 +1175,19 @@ impl CoverageLedger {
         let age = now
             .saturating_sub(coverage.supply_timestamp)
             .max(now.saturating_sub(coverage.report_as_of));
+        let grace_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TtlGrace)
+            .unwrap_or(0);
+        let grace_secs = u64::from(grace_ledgers).saturating_mul(SECONDS_PER_LEDGER);
         if age > max_age {
+            // A grace window, when configured, bounds how late a figure may be
+            // before it reads as Uncovered. With no grace window configured any
+            // stale figure reports as Stale, preserving the original view.
+            if grace_secs > 0 && age > max_age.saturating_add(grace_secs) {
+                return CoverageStatus::Uncovered;
+            }
             return CoverageStatus::Stale(StaleInfo {
                 last_bps: coverage.bps,
                 age_ledgers: (age / SECONDS_PER_LEDGER).min(u32::MAX as u64) as u32,
