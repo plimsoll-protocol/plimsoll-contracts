@@ -1,0 +1,26 @@
+{
+  "network": "testnet",
+  "run": "1798483824",
+  "contracts": {"reporterRegistry": "CB4MMMWVWP625GTFBFUKV7YIUJTYHSUISO6NSAZCVCGZN5PYQBX3AJOD", "coverageLedger": "CCWYRS7Z6UPNXZLYDRV3APKIEF6X4GVCYFHPKZB2MCR2XJFJ626SM3RN", "coveredVault": "CD7R6SV24AD7GBATRMPUU7OYAWEWT7AJKJBE6BGXAP7PM2OVNH7257Y4", "assetSac": "CBCYABJUJIRQK4DJTEDHJ3AE37VZ62DKPNMMYATCA63MVX7MUKLW65ZQ"},
+  "asset": "DEMO:GCD7OWXBZFR3SZWL4W2YU4QCOEQTDQXPNT5KL6OMDKMBJJGTAI3UYF5H",
+  "steps": [
+    {"step": "deploy reporter-registry", "tx": "956eea3737071e537678fe084c02cba6694ff433f1364bd48926993151a0b67d"},
+    {"step": "deploy coverage-ledger", "tx": "3edd37b8b44fd8c5485e676acf409ac0fc6500abfc5fe5734d8244a65b0a36a0"},
+    {"step": "register supply poster (role 3)", "tx": "31213f7903e8092337422ba4940123adcb830d662fb3eac6515f9cfd60e47073"},
+    {"step": "register auditor (role 1)", "tx": "b220e20f3d52c199a53e25d7c761af307ecbd5756a9e1d0e3708083379ac0bbf"},
+    {"step": "holder trusts DEMO", "tx": "1eaa800cf0243ad6cbddebfdb0c8f3f9ea3125da5e59685d0534abc56935b46a"},
+    {"step": "issue 1000000 DEMO to holder", "tx": "31b5e28971dab5146c34323ea67b9b9df80bd47073191cab7932406763546270"},
+    {"step": "deploy the Stellar Asset Contract", "tx": "f91fc914c45bc114b2d992dbae4ba3d5062d7ff5627dd6d2fa63d6e6bcd3f4a8"},
+    {"step": "list_asset (permissionless)", "tx": "e47f007518744d8b0217ad60f6e06848245cbed06d6d2d2cfa879fc57fc1d7f0"},
+    {"step": "deploy covered-vault", "tx": "bcd0b2d257e63847e68ff921812549fb7fceaa3e974ade0374268f3189a4ecef"},
+    {"step": "post_supply (1000000)", "tx": "d27ac6fb09b7e6ec14d3c84505eb51bd140daac9d296f35822d9988332c6a9a5"},
+    {"step": "post_reserve by the issuer (tier 2)", "tx": "8baa237a3889db73758ba949a65d83f463bf1de56490aa98299eb1cb18a97a9b"},
+    {"step": "deposit 1000 DEMO", "result": "accepted", "tx": "4e8272222267f97d034b922711d2e3d4b799f3935852bca6cb123f263b704128"},
+    {"step": "issue 200000 more DEMO", "tx": "2a1bb677ac0f8f82e1db4e1b706f2fee026e44ceac1648fff05ad72b3b85ee36"},
+    {"step": "post_supply (1200000)", "tx": "13b3e39673f4f79ff11bd3c3a9ad29d492096ac5b21a7cd609730534457d71a5"},
+    {"step": "deposit 1000 DEMO", "result": "refused", "error": "Error(Contract, #2)"},
+    {"step": "withdraw 500 DEMO (never gated)", "tx": "5067ec6c247dec68c8e29b031a6adfa1f355171ca0089fcd7004655e8c72c520"},
+    {"step": "post_reserve by the auditor (tier 3)", "tx": "b75cbf94ad13956490c04b2024037ec19ae29fc511e511da78377d18404c08f2"},
+    {"step": "deposit 1000 DEMO", "result": "accepted", "tx": "75c99738eb87881f9e621476ce0abe7ed583a1e049dd16333d255c47ae3277d9"}
+  ]
+}

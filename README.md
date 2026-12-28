@@ -2,8 +2,6 @@
   <img src="docs/banner.svg" alt="Plimsoll" width="100%" />
 </p>
 
-
-
 <p align="center">
   <a href="https://github.com/plimsoll-protocol/plimsoll-contracts/actions/workflows/ci.yml"><img src="https://github.com/plimsoll-protocol/plimsoll-contracts/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/soroban--sdk-29.0.1-0f1d2b" alt="soroban-sdk 29.0.1" />
@@ -24,13 +22,85 @@ account, a registered auditor, or a registered transcriber, and the signer sets
 the report's tier. Any contract can then call:
 
 ```rust
-is_covered(asset, min_bps, max_age, min_tier) -> CoverageStatus
+is_covered(asset, min_bps, max_age, min_tier) -> bool
 ```
 
 and refuse an asset that is under-backed or whose figures are out of date.
+(`coverage_status` returns the same answer with its reason: `Covered`,
+`Stale`, `Uncovered` or `Paused`.)
 [docs/INTEGRATING.md](docs/INTEGRATING.md) walks through gating your own
 contract on it: the dependency, the call, choosing each parameter, and the
 edge cases.
+
+## Start here
+
+**The problem.** A Stellar stablecoin is only as good as its reserves, and today
+the only evidence of them is a PDF on the issuer's website. Nothing on chain can
+read it, so a lending pool, vault or AMM that accepts the token cannot tell
+whether it is 102% backed or 85% backed, or whether the last statement is a
+week old or a year old. Holders find out when it is too late.
+
+**What Plimsoll does.** It puts both halves of the ratio on chain. Circulating
+supply is computed from public ledger data and posted with a hash of its
+breakdown; reserve figures are signed by the issuer, a registered auditor or a
+registered transcriber, each with the SHA-256 of the document behind it. One
+call, `is_covered`, then lets any Soroban contract refuse an asset that is
+under-backed, stale, or attested only by a weaker signer than it requires, and
+the rule is enforced in the same transaction as the deposit.
+
+**See it work: one command, about two minutes, nothing to configure.**
+
+```bash
+git clone https://github.com/plimsoll-protocol/plimsoll-contracts
+cd plimsoll-contracts
+./scripts/demo.sh
+```
+
+[`scripts/demo.sh`](scripts/demo.sh) builds the contracts from this checkout,
+deploys a fresh copy of Plimsoll to testnet with throwaway Friendbot-funded
+identities, issues a brand-new asset and puts a coverage-gated vault in front of
+it. Then it changes the backing and lets the vault react:
+
+| Step | Supply | Reserves (signer) | Coverage | Vault deposit |
+| --- | --- | --- | --- | --- |
+| 1 | 1,000,000 | 1,020,000 (issuer, tier 2) | 102% | accepted |
+| 2 | 1,200,000 after a mint | unchanged | 85% | **refused**, `Error(Contract, #2)`; withdrawals still work |
+| 3 | 1,200,000 | 1,260,000 (auditor, tier 3) | 105% | accepted |
+
+Every transaction is printed with a Stellar Expert link and written to
+`demo-receipt.json`. A reference run from 2026-12-28, with all 17 transaction
+hashes, is in
+[docs/demo/judge-demo-receipt-2026-12-28.json](docs/demo/judge-demo-receipt-2026-12-28.json).
+It needs the Stellar CLI (28+), the Rust toolchain from
+[rust-toolchain.toml](rust-toolchain.toml), bash and curl.
+
+**The standing deployment** answers the same question for two demo assets right
+now, with no setup at all:
+
+```bash
+stellar contract invoke --network testnet --send=no \
+  --id CC2QQ7R4FLPHZP7KA5AO4IASXXICTG6N4GQXCXITTEBNYQEYTYXKMN4D -- is_covered \
+  --sac CCHPT4TEJDPZQDSUVW3NP6A35ROGV4WEFZKT45SKWYCFZSUB7R5HIM7S \
+  --min_bps 10000 --max_age 604800 --min_tier 2          # PUSD, 102% backed: true
+./scripts/refresh-demo-reserves.sh verify                # PUSD true, QUSD (96%) false, every doc hash checked
+```
+
+The same data is browsable in the [live app](https://plimsoll-app-gths-amber.vercel.app/),
+which reads the contracts directly over Soroban RPC.
+
+**Who it is for.** Any Soroban protocol that takes an issued asset as
+collateral or liquidity (lending markets, vaults, AMMs, payment rails), and the
+issuers and auditors who want their attestations to count for something on
+chain. Integrating is one cross-contract call, walked through in
+[docs/INTEGRATING.md](docs/INTEGRATING.md), with a minimal consumer in
+[examples/coverage-gate](examples/coverage-gate).
+
+**How it is tested.** `cargo test --workspace` runs the unit, integration,
+event-snapshot and benchmark suites, and CI runs an end-to-end scenario against
+the built wasm. CI also enforces `cargo fmt`, clippy with `-D warnings`, wasm
+size budgets, line coverage, reproducible builds, a 60-second `is_covered`
+fuzz, `cargo deny`, append-only error codes, a test for every error code, and
+an entry in [docs/SPEC.md](docs/SPEC.md) for every public function.
 
 | Repo | What it is |
 | --- | --- |
@@ -103,10 +173,21 @@ checks work is in [docs/wasm-size.md](docs/wasm-size.md).
 | --- | --- |
 | reporter-registry | [`CCZCBR7MGSW5LGIEUQR5TU5Z7JQWBDEESB3RGPTRPMCBUMOISRPY7GOB`](https://stellar.expert/explorer/testnet/contract/CCZCBR7MGSW5LGIEUQR5TU5Z7JQWBDEESB3RGPTRPMCBUMOISRPY7GOB) |
 | coverage-ledger | [`CC2QQ7R4FLPHZP7KA5AO4IASXXICTG6N4GQXCXITTEBNYQEYTYXKMN4D`](https://stellar.expert/explorer/testnet/contract/CC2QQ7R4FLPHZP7KA5AO4IASXXICTG6N4GQXCXITTEBNYQEYTYXKMN4D) |
-| covered-vault | [`CC3SUECAJSAC4PBV4QLUII7X5Y4WNVL5YGTBAQ4CHCAH6R3QLRYJUZHQ`](https://stellar.expert/explorer/testnet/contract/CC3SUECAJSAC4PBV4QLUII7X5Y4WNVL5YGTBAQ4CHCAH6R3QLRYJUZHQ) |
+| covered-vault (PUSD) | [`CC3SUECAJSAC4PBV4QLUII7X5Y4WNVL5YGTBAQ4CHCAH6R3QLRYJUZHQ`](https://stellar.expert/explorer/testnet/contract/CC3SUECAJSAC4PBV4QLUII7X5Y4WNVL5YGTBAQ4CHCAH6R3QLRYJUZHQ) |
+| covered-vault (QUSD) | [`CBURLBHWLWOTKJ5NVF574NAYFM7Y25JB366ZDO7WGJXCVC4C72UVKTO5`](https://stellar.expert/explorer/testnet/contract/CBURLBHWLWOTKJ5NVF574NAYFM7Y25JB366ZDO7WGJXCVC4C72UVKTO5) |
 
-Listed demo assets: `PUSD` (demo issuer, SAC `CCHPT4…HIM7S`) and Circle's testnet `USDC`
-(SAC `CBIELT…DAMA`). Full record: [deployments/testnet.json](deployments/testnet.json).
+Listed demo assets: `PUSD` (demo issuer, SAC `CCHPT4…HIM7S`, backed at 102%),
+`QUSD` (second demo issuer, SAC `CBSQEF…YXGHS`, backed at 96%, so its vault
+refuses deposits) and Circle's testnet `USDC` (SAC `CBIELT…DAMA`). Full record:
+[deployments/testnet.json](deployments/testnet.json).
+
+This standing deployment dates from October 2026, and its coverage-ledger was
+upgraded in place in November (the installed wasm hash is recorded in
+`deployments/testnet.json` under `liveWasm`). It serves the original interface
+(`list_asset`, `post_supply`, `post_reserve`, `coverage`, `is_covered`,
+`get_report(s)`) that the app and indexer use. Entry points added on `main`
+since then are exercised on chain by `scripts/demo.sh`, which deploys `main`
+itself.
 
 ## Quick start
 
@@ -125,7 +206,7 @@ git clone https://github.com/plimsoll-protocol/plimsoll-contracts
 cd plimsoll-contracts
 
 stellar contract build     # wasm in target/wasm32v1-none/release/
-cargo test                 # 72 tests across all crates
+cargo test --workspace     # every crate's tests
 
 python3 scripts/check_wasm_sizes.py   # each wasm against its size budget
 ```
@@ -151,6 +232,10 @@ demo path and is a thin wrapper around the two scripts below:
 ```
 
 ### Deploying to any network
+
+To see a full deployment work end to end before setting one up yourself,
+`./scripts/demo.sh` deploys a throwaway copy to testnet, exercises it and
+prints every transaction (see [Start here](#start-here)).
 
 Deployment and demo seeding are separate:
 
