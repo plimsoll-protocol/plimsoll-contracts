@@ -44,6 +44,10 @@ pub const MAX_ALL_REPORTS: u32 = 20;
 /// for [`CoverageLedger::get_all_reports`] to treat a report as non-expired.
 pub const MAX_REPORT_AGE_SECS: u64 = 90 * 86_400;
 
+/// Ceiling on claimed coverage until the admin sets one. Equal to the
+/// plausibility ceiling, so an unconfigured ledger behaves as before.
+pub const DEFAULT_MAX_COVERAGE_BPS: u32 = MAX_PLAUSIBLE_BPS;
+
 /// Largest N accepted by `get_recent_reports`.
 pub const MAX_RECENT_REPORTS: u32 = 50;
 
@@ -102,6 +106,9 @@ enum DataKey {
     Registry,
     PendingUpgrade,
     TtlGrace,
+    /// Ceiling on the coverage a new report may claim, in basis points.
+    /// Absent means `DEFAULT_MAX_COVERAGE_BPS`.
+    MaxCoverageBps,
     Asset(Address),
     Supply(Address),
     /// v0.1 layout, one report per tier. Read until migrated, never written.
@@ -182,6 +189,7 @@ pub enum LedgerError {
     InvalidFeedKey = 30,
     RateLimited = 31,
     EmptyBatch = 32,
+    CoverageAboveCeiling = 33,
 }
 
 #[contractevent]
@@ -344,6 +352,12 @@ pub struct TtlGraceUpdated {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MaxCoverageBpsUpdated {
+    pub max_coverage_bps: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageHookSet {
     pub hook: Option<Address>,
 }
@@ -465,6 +479,14 @@ fn paused_flag(env: &Env) -> bool {
         .instance()
         .get(&DataKey::Paused)
         .unwrap_or(false)
+}
+
+/// The ceiling a new report's coverage must not exceed.
+fn max_coverage_bps(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MaxCoverageBps)
+        .unwrap_or(DEFAULT_MAX_COVERAGE_BPS)
 }
 
 /// Stop a write at the door while the incident switch is on. Checked after
@@ -1272,6 +1294,13 @@ fn check_figure_and_tier(
                 let bps = coverage_bps(amount, supply.amount);
                 if !(MIN_PLAUSIBLE_BPS..=MAX_PLAUSIBLE_BPS).contains(&bps) {
                     return Err(LedgerError::ImplausibleAmount);
+                }
+                // The admin may tighten the plausibility ceiling to what
+                // this asset class can honestly claim. A figure above it
+                // is refused rather than published as a misleading
+                // super-overcollateralisation number.
+                if bps > max_coverage_bps(env) {
+                    return Err(LedgerError::CoverageAboveCeiling);
                 }
             }
         }
@@ -2416,6 +2445,27 @@ impl CoverageLedger {
             CoverageStatus::Covered(_) => true,
             CoverageStatus::Stale(_) | CoverageStatus::Uncovered => false,
         }
+    }
+
+    /// Set the highest coverage a reserve report may claim, in basis points
+    /// (10_000 = 100%). `post_reserve` refuses a figure that would put the
+    /// asset above this ceiling with `CoverageAboveCeiling`. The default is
+    /// `MAX_PLAUSIBLE_BPS`, so an unconfigured ledger accepts anything the
+    /// plausibility window allows. Lowering the ceiling leaves stored figures
+    /// alone; it only governs new reports.
+    pub fn set_max_coverage_bps(env: Env, max_coverage_bps: u32) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxCoverageBps, &max_coverage_bps);
+        bump_instance(&env);
+        MaxCoverageBpsUpdated { max_coverage_bps }.publish(&env);
+    }
+
+    /// The current ceiling on a new report's claimed coverage, in basis
+    /// points. `MAX_PLAUSIBLE_BPS` when the admin has never set one.
+    pub fn max_coverage_bps(env: Env) -> u32 {
+        max_coverage_bps(&env)
     }
 
     /// Set the TTL grace window in ledgers (1 ledger ≈ 5 seconds). Callers

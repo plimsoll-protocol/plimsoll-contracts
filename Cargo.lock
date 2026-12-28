@@ -406,6 +406,7 @@ name = "coverage-ledger"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "reporter-registry",
  "serde_json",
  "soroban-sdk",
@@ -1366,6 +1367,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "plimsoll-bench"
+version = "0.1.0"
+dependencies = [
+ "coverage-ledger",
+ "plimsoll-types",
+ "reporter-registry",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "plimsoll-e2e"
 version = "0.1.0"
 dependencies = [
@@ -1389,6 +1400,13 @@ version = "0.1.0"
 dependencies = [
  "num-bigint 0.5.1",
  "proptest",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "plimsoll-validation"
+version = "0.1.0"
+dependencies = [
  "soroban-sdk",
 ]
 
@@ -1586,6 +1604,7 @@ name = "reporter-registry"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 
@@ -2246,6 +2265,7 @@ name = "upgrade-fixture-ledger"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 
@@ -2254,6 +2274,7 @@ name = "upgrade-fixture-registry"
 version = "0.1.0"
 dependencies = [
  "plimsoll-types",
+ "plimsoll-validation",
  "soroban-sdk",
 ]
 

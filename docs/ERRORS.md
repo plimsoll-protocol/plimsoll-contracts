@@ -635,6 +635,18 @@ when several apply the caller sees the first:
 - **Cause:** `entries` is empty.
 - **Remedy:** Pass at least one `ReserveEntry`.
 
+### 33 `CoverageAboveCeiling`
+
+- **Raised by:** `post_reserve(reporter, sac, amount, as_of, doc_hash, doc_uri)`.
+- **Cause:** the posted reserves would give the asset more coverage than the
+  ledger admin's `max_coverage_bps` ceiling allows (for example 201% against a
+  200% ceiling). The figure is refused so a typo or an inflated claim cannot
+  be published as a misleading super-overcollateralisation number. A supply
+  snapshot must exist for this check; without one there is no ratio to judge.
+- **Remedy:** Recheck the amount and its smallest-unit scaling, or ask the
+  ledger admin to raise `max_coverage_bps`. The current ceiling is readable
+  with `max_coverage_bps()`; the default is `MAX_PLAUSIBLE_BPS` (10,000%).
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end

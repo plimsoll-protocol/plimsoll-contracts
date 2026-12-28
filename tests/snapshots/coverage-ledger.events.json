@@ -181,6 +181,15 @@
       }
     },
     {
+      "name": "max_coverage_bps_updated",
+      "topics": [
+        "max_coverage_bps_updated"
+      ],
+      "data": {
+        "max_coverage_bps": 20000
+      }
+    },
+    {
       "name": "aggregation_strategy_set",
       "topics": [
         "aggregation_strategy_set",

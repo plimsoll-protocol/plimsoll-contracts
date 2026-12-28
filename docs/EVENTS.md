@@ -276,6 +276,18 @@ No data map. Raised by `clear_supply_feed`, including when no anchor was set.
 Raised by `set_report_rate_limit` with the minimum interval between reserve
 posts by one reporter for one asset. `0` disables the limit.
 
+### `max_coverage_bps_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `max_coverage_bps_updated` | `Symbol` |
+| data | `max_coverage_bps` | `u32` |
+
+Raised by `set_max_coverage_bps` with the highest coverage a new reserve
+report may claim, in basis points. Above it `post_reserve` fails with
+`CoverageAboveCeiling`. Stored figures are untouched; the ceiling governs new
+reports only.
+
 ### `upgrade_proposed`
 
 | | Name | Type |
@@ -983,7 +995,6 @@ pasted:
 | `reporter_set` | `AAAADwAAAAxyZXBvcnRlcl9zZXQ=` |
 | `stake_requirement_set` | `AAAADwAAABVzdGFrZV9yZXF1aXJlbWVudF9zZXQ=` |
 | `reporter_grace_ledgers_set` | `AAAADwAAABpyZXBvcnRlcl9ncmFjZV9sZWRnZXJzX3NldAAA` |
-
 | `reporter_metadata_updated` | `AAAADwAAABlyZXBvcnRlcl9tZXRhZGF0YV91cGRhdGVk` |
 | `reporter_metadata_hash_set` | `AAAADwAAABpyZXBvcnRlcl9tZXRhZGF0YV9oYXNoX3NldAAA` |
 | `reporter_revoked` | `AAAADwAAABByZXBvcnRlcl9yZXZva2Vk` |
