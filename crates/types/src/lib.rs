@@ -4,7 +4,6 @@
 
 use soroban_sdk::{contractclient, contracttype, Address, Bytes, BytesN, Env, String, Symbol};
 
-pub mod attestation;
 mod ledger_client;
 pub use ledger_client::is_covered;
 
@@ -49,18 +48,15 @@ pub enum Role {
     Auditor = 1,
     Transcriber = 2,
     SupplyPoster = 3,
-    /// A registered watcher may dispute reserve reports.
-    Watcher = 4,
 }
 
 /// Access tier in the reporter registry's role-based access control model.
 #[contracttype]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
-pub enum RegistryRole {
-    Observer = 1,
-    Reporter = 2,
-    Admin = 3,
+pub enum ReserveDenomination {
+    Xlm = 1,
+    Token = 2,
 }
 
 /// How much weight a reserve report carries. Ordered: higher is stronger.
@@ -196,16 +192,6 @@ pub struct ReporterInfo {
     pub role: Role,
     pub name: String,
     pub added_at: u64,
-}
-
-/// A pending reporter registration awaiting confirmation by the reporter
-/// before `expires_at_ledger`.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PendingReporter {
-    pub role: Role,
-    pub name: String,
-    pub expires_at_ledger: u32,
 }
 
 /// Optional public details a reporter publishes about themselves.
@@ -396,18 +382,8 @@ pub trait SupplyTokenInterface {
 
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
-    fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
-    fn admin(env: Env) -> Address;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
-    fn is_covered_at(
-        env: Env,
-        sac: Address,
-        min_bps: u32,
-        max_age: u64,
-        min_tier: Tier,
-        as_of_ledger: u32,
-    ) -> bool;
     fn coverage_status(
         env: Env,
         sac: Address,
