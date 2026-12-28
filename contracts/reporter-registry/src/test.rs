@@ -2999,3 +2999,127 @@ fn revoking_stake_from_before_receipts_burns_nothing() {
     );
     assert_eq!(client.receipt_supply(), 0);
 }
+
+// ---- reporter score decay (issue #250) ----
+
+/// A registered reporter plus the coverage-ledger address trusted to report
+/// outcomes for it.
+fn scorer(env: &Env, client: &ReporterRegistryClient<'static>) -> (Address, Address) {
+    let ledger = Address::generate(env);
+    client.set_ledger(&ledger);
+    let who = Address::generate(env);
+    client.set_reporter(&who, &Role::Auditor, &String::from_str(env, "scorer"));
+    (who, ledger)
+}
+
+#[test]
+fn score_decay_is_off_until_the_admin_sets_a_window() {
+    let (env, admin, client) = setup();
+    assert_eq!(client.score_decay_ledgers(), DEFAULT_SCORE_DECAY_LEDGERS);
+    assert_eq!(client.score_decay_ledgers(), 0);
+    client.set_score_decay_ledgers(&25);
+    assert_eq!(env.auths()[0].0, admin);
+    assert_eq!(client.score_decay_ledgers(), 25);
+}
+
+#[test]
+fn setting_the_decay_window_requires_the_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let id = env.register(ReporterRegistry, (admin,));
+    let client = ReporterRegistryClient::new(&env, &id);
+    env.mock_auths(&[]);
+    assert!(client.try_set_score_decay_ledgers(&10).is_err());
+    assert_eq!(client.score_decay_ledgers(), 0);
+}
+
+#[test]
+fn an_accepted_outcome_records_the_ledger_it_arrived_at() {
+    let (env, _admin, client) = setup();
+    let (who, ledger) = scorer(&env, &client);
+    assert_eq!(client.get_reporter_score(&who), 0);
+    assert_eq!(client.last_report_ledger(&who), None);
+    env.ledger().set_sequence_number(1_234);
+    client.record_report_outcome(&ledger, &who, &true);
+    assert_eq!(client.get_reporter_score(&who), 1);
+    assert_eq!(client.last_report_ledger(&who), Some(1_234));
+}
+
+// A rejected report is not a sign of life: it must not buy the reporter
+// another decay window.
+#[test]
+fn a_rejected_outcome_does_not_restart_the_clock() {
+    let (env, _admin, client) = setup();
+    let (who, ledger) = scorer(&env, &client);
+    env.ledger().set_sequence_number(1_000);
+    client.record_report_outcome(&ledger, &who, &true);
+    env.ledger().set_sequence_number(1_500);
+    client.record_report_outcome(&ledger, &who, &false);
+    assert_eq!(client.stored_reporter_score(&who), 0);
+    assert_eq!(client.last_report_ledger(&who), Some(1_000));
+}
+
+#[test]
+fn the_score_loses_a_point_for_every_whole_window_of_silence() {
+    let (env, _admin, client) = setup();
+    let (who, ledger) = scorer(&env, &client);
+    client.set_score_decay_ledgers(&10);
+    env.ledger().set_sequence_number(1_000);
+    client.record_report_outcome(&ledger, &who, &true);
+    assert_eq!(client.get_reporter_score(&who), 1);
+
+    // Nine ledgers is not yet a window.
+    env.ledger().set_sequence_number(1_009);
+    assert_eq!(client.get_reporter_score(&who), 1);
+    env.ledger().set_sequence_number(1_010);
+    assert_eq!(client.get_reporter_score(&who), 0);
+    env.ledger().set_sequence_number(1_020);
+    assert_eq!(client.get_reporter_score(&who), -1);
+    // Decay is computed on read, so nothing was written down.
+    assert_eq!(client.stored_reporter_score(&who), 1);
+    assert_eq!(client.last_report_ledger(&who), Some(1_000));
+}
+
+#[test]
+fn an_accepted_report_restarts_the_decay_clock() {
+    let (env, _admin, client) = setup();
+    let (who, ledger) = scorer(&env, &client);
+    client.set_score_decay_ledgers(&10);
+    env.ledger().set_sequence_number(1_000);
+    client.record_report_outcome(&ledger, &who, &true);
+    env.ledger().set_sequence_number(1_020);
+    assert_eq!(client.get_reporter_score(&who), -1);
+
+    client.record_report_outcome(&ledger, &who, &true);
+    assert_eq!(client.get_reporter_score(&who), 2);
+    assert_eq!(client.last_report_ledger(&who), Some(1_020));
+    env.ledger().set_sequence_number(1_029);
+    assert_eq!(client.get_reporter_score(&who), 2);
+    env.ledger().set_sequence_number(1_030);
+    assert_eq!(client.get_reporter_score(&who), 1);
+}
+
+#[test]
+fn a_zero_window_turns_decay_off_again() {
+    let (env, _admin, client) = setup();
+    let (who, ledger) = scorer(&env, &client);
+    client.set_score_decay_ledgers(&10);
+    env.ledger().set_sequence_number(1_000);
+    client.record_report_outcome(&ledger, &who, &true);
+    client.set_score_decay_ledgers(&0);
+    env.ledger().set_sequence_number(100_000);
+    assert_eq!(client.get_reporter_score(&who), 1);
+}
+
+// A reporter registered before the feature existed has no instant to measure
+// from, so their score stands until their next accepted report sets one.
+#[test]
+fn decay_does_not_apply_before_the_first_accepted_report() {
+    let (env, _admin, client) = setup();
+    let (who, _ledger) = scorer(&env, &client);
+    client.set_score_decay_ledgers(&10);
+    env.ledger().set_sequence_number(100_000);
+    assert_eq!(client.get_reporter_score(&who), 0);
+    assert_eq!(client.last_report_ledger(&who), None);
+}

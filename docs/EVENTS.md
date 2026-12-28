@@ -361,6 +361,18 @@ during which `is_reporter_active` still answers `true` and
 takes effect the moment it passes. See
 [SPEC.md](SPEC.md#reporter-expiry-and-grace-period-issues-92-and-140).
 
+### `score_decay_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `score_decay_updated` | `Symbol` |
+| data | `decay_ledgers` | `u32` |
+
+Raised by `set_score_decay_ledgers` with how many ledgers of silence cost a
+reporter one reputation point. `0` turns decay off. No stored score changes:
+the window only governs what `get_reporter_score` computes. See
+[SPEC.md](SPEC.md#reporter-score-decay-issue-250).
+
 ### `stake_requirement_set`
 
 | | Name | Type |

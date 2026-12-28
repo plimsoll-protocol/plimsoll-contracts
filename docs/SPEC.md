@@ -262,31 +262,38 @@ Decides who may speak. Holds no money.
 | `StakeAsset` | instance | `Address` (native XLM SAC) |
 | `MinStakeStroops` | instance | `i128` |
 | `MaxReporters` | instance | `u32` (default `20`) |
-| `PendingUpgrade` | instance | `PendingUpgrade` |
 | `DisputeQuorum` | instance | `u32` (absent means `1`) |
-| `MaxReporters` | instance | `u32` (default `20`) |
+| `EndorsementThreshold` | instance | `u32`: endorsements a pending applicant needs (absent means none required) |
+| `InactivityThreshold` | instance | `u64` seconds of silence before suspension (absent disables it) |
+| `InactivityWarning` | instance | `u64` seconds of silence before a warning (absent disables it) |
+| `ScoreDecayLedgers` | instance | `u32`: ledgers of silence that cost one reputation point (absent means `DEFAULT_SCORE_DECAY_LEDGERS = 0`, decay off) |
+| `Ledger` | instance | `Address`: the one coverage-ledger trusted to report outcomes (absent means none) |
+| `WhitelistMode` | instance | `bool` (absent means `false`) |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
-| `DisputeQuorum` | instance | `u32` (absent means `1`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
-| `ReporterIndex` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in the order they were first indexed |
+| `Reporters` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in first-registration order. Append-only, so stored keys keep their discriminants |
+| `Expiry(Address)` | persistent, TTL extended on write and read | `u64`: when the registration lapses (absent means it does not) |
 | `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` (absent means `0`) |
-
-| `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
-
-| `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
-| `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
-
-| `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
+| `DisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
 | `MetadataHash(Address)` | persistent, TTL extended on write and read | `BytesN<32>`: SHA-256 of the metadata document the reporter pins on IPFS |
-| `Dispute(BytesN<32>)` | persistent, TTL extended on write and read | `DisputeRecord` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
-| `Reporters` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in first-registration order |
-| `WhitelistMode` | instance | `bool` (absent means `false`) |
-| `Whitelisted(Address)` | persistent, TTL extended on write and read | present when the address is approved |
 | `Delegation(Address, Address)` | persistent, TTL extended on write and read | `i128`: `(reporter, delegator)` tracked delegation, absent means `0` |
+| `AccessRole(Address)` | persistent, TTL extended on write and read | `RegistryRole`: an explicitly assigned access tier |
+| `Dispute(BytesN<32>)` | persistent, TTL extended on write and read | `DisputeRecord` |
+| `PendingReporter(Address)` | persistent, TTL extended on write and read | `PendingReporter` |
+| `Endorsements(Address)` | persistent, TTL extended on write and read | `Vec<Address>`: endorsers of a pending applicant, in endorsement order |
+| `Tags(Address)` | persistent, TTL extended on write and read | `Vec<Symbol>`: the reporter's self-assigned category tags |
+| `Category(Symbol)` | persistent, TTL extended on write and read | `Vec<Address>`: reporters self-assigned to that tag |
+| `Score(Address)` | persistent, TTL extended on write and read | `i32`: reputation score before decay (absent means `0`) |
+| `LastReportLedger(Address)` | persistent, TTL extended on write and read | `u32`: ledger of the reporter's last accepted report, the instant decay is measured from |
+| `LastActivity(Address)` | persistent, TTL extended on write and read | `u64`: when the reporter was last active |
+| `InactivityWarned(Address)` | persistent, TTL extended on write and read | present once an inactivity warning was emitted |
+| `InactivitySuspended(Address)` | persistent, TTL extended on write and read | present while the reporter is suspended for inactivity |
+| `Whitelisted(Address)` | persistent, TTL extended on write and read | present when the address is approved |
 | `Banned(Address)` | persistent, TTL extended on write and read | `bool` (recorded; absent means not banned) |
-| `PendingUpgrade` | instance | `PendingUpgrade` |
+| `Receipt(Address)` | persistent, TTL extended on write and read | `i128`: the reporter's deposit-receipt balance |
+| `ReceiptSupply` | instance | `i128`: total receipts issued |
 
 **Functions**
 
@@ -357,7 +364,11 @@ Decides who may speak. Holds no money.
 | `set_ledger(ledger: Address)` | admin | `()` | — | `ledger_set {ledger}` |
 | `ledger()` | — | `Option<Address>` | — | — |
 | `record_report_outcome(ledger: Address, reporter: Address, accepted: bool)` | the trusted ledger contract | `()` | `NotLedger`, `ReporterNotFound` | `reporter_score_changed {reporter} score` |
-| `get_reporter_score(reporter: Address)` | — | `i32` (`0` when no outcome was ever recorded) | — | — |
+| `get_reporter_score(reporter: Address)` | — | `i32` (the stored score less one point per whole decay window of silence; `0` when no outcome was ever recorded) | — | — |
+| `stored_reporter_score(reporter: Address)` | — | `i32` (the score before decay) | — | — |
+| `last_report_ledger(reporter: Address)` | — | `Option<u32>` (ledger of the last accepted report) | — | — |
+| `set_score_decay_ledgers(decay_ledgers: u32)` | admin | `()` | — | `score_decay_updated decay_ledgers` |
+| `score_decay_ledgers()` | — | `u32` (`0` when decay is off) | — | — |
 | `transfer_admin(new_admin: Address)` | admin and new_admin | `()` | — | `admin_transferred {new_admin}` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
 | `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
@@ -620,6 +631,25 @@ re-registration, and `get_reporter` keeps returning the record.
 | `reporter_status(reporter: Address)` | — | `ReporterStatus` | — | — |
 | `reporter_grace_ledgers(reporter: Address)` | — | `u32` | — | — |
 | `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
+
+### Reporter score decay (issue #250)
+
+A reputation score that only ever moves on a report lets a reporter bank a
+high score and then go quiet without losing it. `set_score_decay_ledgers`
+(admin) sets how many ledgers of silence cost one point; zero, the default,
+disables decay so an existing deployment reads exactly the scores it read
+before.
+
+Decay is computed on read, never written: `get_reporter_score` subtracts one
+point for every whole window that has passed since `LastReportLedger`, which
+only an **accepted** outcome sets. A rejected or retracted report is not a
+sign of life and does not restart the clock. `stored_reporter_score` shows the
+undecayed figure, and `last_report_ledger` the instant decay is measured from,
+so a decayed score can always be explained.
+
+Changing the window changes no stored score. A reporter with a score but no
+recorded report predates the feature: there is no instant to measure from, so
+their score stands until their next accepted report sets one.
 
 ### Reporter inactivity warning and suspension (issue #315)
 

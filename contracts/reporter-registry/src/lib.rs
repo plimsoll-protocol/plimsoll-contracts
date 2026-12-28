@@ -23,6 +23,10 @@ const MAX_CONTACT_HASH_LEN: u32 = 64;
 /// Holding period (in seconds) within which distinct watcher disputes accrue
 /// toward `dispute_quorum` (24 hours).
 pub const DISPUTE_HOLDING_PERIOD_SECS: u64 = 86_400;
+
+/// Score decay is off until an admin configures a window, so an existing
+/// deployment reads exactly the scores it read before.
+pub const DEFAULT_SCORE_DECAY_LEDGERS: u32 = 0;
 /// Most category tags a reporter may self-assign at once.
 const MAX_TAGS: u32 = 5;
 /// Most endorsements one pending applicant may hold.
@@ -69,8 +73,14 @@ enum DataKey {
     /// The coverage-ledger contract trusted to report post/retract outcomes
     /// for reputation scoring.
     Ledger,
-    /// A reporter's reputation score.
+    /// A reporter's reputation score, before decay.
     Score(Address),
+    /// The ledger at which a reporter's last report was accepted. Decay is
+    /// measured from here.
+    LastReportLedger(Address),
+    /// How many ledgers of inactivity cost a reporter one point. Absent means
+    /// `DEFAULT_SCORE_DECAY_LEDGERS`, which disables decay.
+    ScoreDecayLedgers,
     /// Every reporter ever registered and not since revoked, in registration
     /// order. Append-only, so stored keys keep their discriminants.
     Reporters,
@@ -349,6 +359,12 @@ pub struct ReputationChanged {
     pub reporter: Address,
     pub old_score: i32,
     pub new_score: i32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScoreDecayUpdated {
+    pub decay_ledgers: u32,
 }
 
 #[contractevent]
@@ -882,6 +898,51 @@ fn read_score(env: &Env, reporter: &Address) -> i32 {
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     score.unwrap_or(0)
+}
+
+/// The ledger at which this reporter last had a report accepted.
+fn read_last_report_ledger(env: &Env, reporter: &Address) -> Option<u32> {
+    let key = DataKey::LastReportLedger(reporter.clone());
+    let ledger = env.storage().persistent().get::<_, u32>(&key);
+    if ledger.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    ledger
+}
+
+/// How many ledgers of inactivity cost one point. Zero disables decay.
+fn configured_score_decay(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ScoreDecayLedgers)
+        .unwrap_or(DEFAULT_SCORE_DECAY_LEDGERS)
+}
+
+/// The stored score less one point for every whole decay window that has
+/// passed since the reporter's last accepted report. Computed on read rather
+/// than written, so no job has to sweep the registry and a reporter who comes
+/// back is charged only for the time they were away.
+///
+/// A reporter with a score but no recorded report predates the decay feature;
+/// there is no instant to measure from, so their score stands until their next
+/// accepted report sets one.
+fn effective_score(env: &Env, reporter: &Address) -> i32 {
+    let score = read_score(env, reporter);
+    let window = configured_score_decay(env);
+    if window == 0 {
+        return score;
+    }
+    let Some(last) = read_last_report_ledger(env, reporter) else {
+        return score;
+    };
+    let now = env.ledger().sequence();
+    if now <= last {
+        return score;
+    }
+    let periods = i32::try_from((now - last) / window).unwrap_or(i32::MAX);
+    score.saturating_sub(periods)
 }
 
 fn read_receipt(env: &Env, reporter: &Address) -> i128 {
@@ -2636,6 +2697,19 @@ impl ReporterRegistry {
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        if accepted {
+            // Decay runs from the last report the ledger accepted, so only a
+            // successful post restarts the clock.
+            let seen = DataKey::LastReportLedger(reporter.clone());
+            env.storage()
+                .persistent()
+                .set(&seen, &env.ledger().sequence());
+            env.storage().persistent().extend_ttl(
+                &seen,
+                PERSISTENT_THRESHOLD,
+                PERSISTENT_EXTEND_TO,
+            );
+        }
         bump_instance(&env);
         ReputationChanged {
             reporter,
@@ -2705,7 +2779,37 @@ impl ReporterRegistry {
     /// recorded for them. Stored independently of `ReporterInfo`, so every
     /// existing reporter entry reads as score `0` with no migration needed.
     pub fn get_reporter_score(env: Env, reporter: Address) -> i32 {
+        effective_score(&env, &reporter)
+    }
+
+    /// The reporter's score as stored, before any decay. `get_reporter_score`
+    /// is what callers should judge a reporter by; this is here to show where
+    /// a decayed figure came from.
+    pub fn stored_reporter_score(env: Env, reporter: Address) -> i32 {
         read_score(&env, &reporter)
+    }
+
+    /// The ledger at which the reporter's last report was accepted, if the
+    /// registry has seen one.
+    pub fn last_report_ledger(env: Env, reporter: Address) -> Option<u32> {
+        read_last_report_ledger(&env, &reporter)
+    }
+
+    /// Set how many ledgers of inactivity cost a reporter one point of
+    /// reputation. Zero disables decay. Stored scores are untouched: the
+    /// window only changes what `get_reporter_score` computes.
+    pub fn set_score_decay_ledgers(env: Env, decay_ledgers: u32) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ScoreDecayLedgers, &decay_ledgers);
+        bump_instance(&env);
+        ScoreDecayUpdated { decay_ledgers }.publish(&env);
+    }
+
+    /// The configured decay window in ledgers. Zero means decay is off.
+    pub fn score_decay_ledgers(env: Env) -> u32 {
+        configured_score_decay(&env)
     }
 }
 
