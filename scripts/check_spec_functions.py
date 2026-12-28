@@ -11,6 +11,11 @@ backticks followed by an opening parenthesis, for example:
 
     | `is_covered(sac: Address, ...)` | ... |
 
+An associated function may be written with its type, as it reads more clearly
+in prose, so a `Type::` path between the backtick and the name also counts:
+
+    - `Category::for_role(role: Role) -> Category` maps a role to ...
+
 Overloads share a name, so one entry covers every overload. Test helpers and
 private functions are not `pub fn` in the contract sources and are ignored.
 
@@ -37,7 +42,7 @@ PUB_FN = re.compile(r"(?m)^\s*pub\s+fn\s+(?P<name>[A-Za-z_]\w*)\s*[(<]")
 
 def documented(name: str, spec: str) -> bool:
     """True when `name` is mentioned as a call in SPEC.md."""
-    pattern = r"`\s*" + re.escape(name) + r"\s*\("
+    pattern = r"`\s*(?:[A-Za-z_]\w*::)*" + re.escape(name) + r"\s*\("
     return re.search(pattern, spec) is not None
 
 

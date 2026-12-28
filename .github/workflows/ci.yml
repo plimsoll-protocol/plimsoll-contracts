@@ -281,7 +281,10 @@ jobs:
             printf '<!-- gas-regression-report -->\n### Resource regression (coverage-ledger)\n\nNo comparison available.\n' > /tmp/gas-report.md
           fi
       - name: Comment on pull request
-        if: always()
+        # A fork's token cannot write a comment, so on a fork pull request this
+        # step would 403 and turn the job red even though the measurement above
+        # succeeded. Same guard as the coverage and wasm-size comment steps.
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/post_gas_comment.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" /tmp/gas-report.md

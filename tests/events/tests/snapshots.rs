@@ -369,6 +369,9 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.unpause();
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger.set_max_coverage_bps(&20_000u32);
+    events.extend(take(&f.env, &f.ledger_id));
+
     f.ledger
         .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
     events.extend(take(&f.env, &f.ledger_id));

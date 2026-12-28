@@ -346,6 +346,18 @@ Decides who may speak. Holds no money.
 | `set_reporter_name(reporter: Address, name: Symbol)` | reporter | `()` | `ReporterNotFound` | — |
 | `get_reporter_name(reporter: Address)` | — | `Option<Symbol>` | — | — |
 | `reporter_count()` | — | `u32` (reporters with a live registration) | — | — |
+| `batch_deregister(addresses: Vec<Address>)` | admin | `()` | — | one `reporter_revoked {reporter}` per address that was registered |
+| `update_reporter_uri(reporter: Address, new_uri: String)` | reporter | `()` | `ReporterNotFound`, `InvalidUri` | `reporter_metadata_updated {reporter}` |
+| `update_reporter_tags(reporter: Address, tags: Vec<Symbol>)` | reporter | `()` | `ReporterNotFound`, `TooManyTags` (over `MAX_TAGS`) | `reporter_tags_updated {reporter} tags` |
+| `get_reporter_tags(reporter: Address)` | — | `Vec<Symbol>` (empty when none) | — | — |
+| `get_reporters_by_category(tag: Symbol)` | — | `Vec<Address>` | — | — |
+| `assign_role(assignee: Address, tier: RegistryRole)` | admin | `()` | — | `role_assigned {assignee} tier` |
+| `revoke_role(assignee: Address)` | admin | `()` | — | `role_revoked {assignee}` |
+| `access_tier(address: Address)` | — | `Option<RegistryRole>` (explicit tier first, else `Reporter` for a registered reporter, else `None`) | — | — |
+| `set_ledger(ledger: Address)` | admin | `()` | — | `ledger_set {ledger}` |
+| `ledger()` | — | `Option<Address>` | — | — |
+| `record_report_outcome(ledger: Address, reporter: Address, accepted: bool)` | the trusted ledger contract | `()` | `NotLedger`, `ReporterNotFound` | `reporter_score_changed {reporter} score` |
+| `get_reporter_score(reporter: Address)` | — | `i32` (`0` when no outcome was ever recorded) | — | — |
 | `transfer_admin(new_admin: Address)` | admin and new_admin | `()` | — | `admin_transferred {new_admin}` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
 | `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
@@ -673,6 +685,7 @@ Records what was said, and answers coverage questions.
 | `Registry` | instance | `Address` |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 | `TtlGrace` | instance | `u32` (ledger count; default 0) |
+| `MaxCoverageBps` | instance | `u32` (basis points; absent means `MAX_PLAUSIBLE_BPS = 1_000_000`) |
 | `Paused` | instance | `bool` (absent means not paused) |
 | `MinDocUriLen` | instance | `u32`: shortest `doc_uri` accepted. Absent means `DEFAULT_MIN_DOC_URI_LEN = 10` |
 | `Asset(Address)` | persistent | `AssetRecord` |
@@ -775,6 +788,8 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
 | `set_ttl_grace(admin: Address, grace_ledgers: u32)` | admin | `()` | — | `ttl_grace_updated grace_ledgers` |
 | `ttl_grace()` | — | `u32` | — | — |
+| `set_max_coverage_bps(max_coverage_bps: u32)` | admin | `()` | — | `max_coverage_bps_updated max_coverage_bps` |
+| `max_coverage_bps()` | — | `u32` | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | `Paused` | — |
 | `is_covered_at(sac, min_bps: u32, max_age: u64, min_tier: Tier, as_of_ledger: u32)` | — | `bool` | `FutureLedger`, `Paused` | — |
 | `coverage_status(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
@@ -796,6 +811,7 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
 | `set_ttl_grace(admin: Address, grace_ledgers: u32)` | admin | `()` | — | `ttl_grace_updated grace_ledgers` |
 | `ttl_grace()` | — | `u32` | — | — |
+| `asset_count()` | — | `u32` (number of listed assets) | — | — |
 | `set_asset_tag(sac: Address, tag: AssetTag)` | admin | `()` | `AssetNotListed` | `asset_tagged {sac} tag` |
 | `get_asset_tag(sac: Address)` | — | `Option<AssetTag>` | — | — |
 | `set_coverage_hook(hook: Option<Address>)` | admin | `()` | — | `coverage_hook_set hook` |
@@ -897,6 +913,12 @@ Rules:
   `amount == 0` is always allowed: no reserves at all is a statement the
   protocol exists to be able to carry, and unlike a small non-zero figure it
   cannot be the result of a unit slip.
+- `post_reserve` refuses a figure whose coverage would exceed the admin-set
+  `max_coverage_bps` ceiling with `CoverageAboveCeiling`, after the
+  plausibility window check. The default ceiling is `MAX_PLAUSIBLE_BPS`, so an
+  unconfigured ledger accepts anything the window allows. Lowering the
+  ceiling changes no stored figure; it only governs new reports. Ceilings
+  cannot make a report valid where `ImplausibleAmount` already refuses it.
 
 - `can_post_report` applies the same reporter, asset, amount, URI, timestamp,
   plausibility, freshness and reporter-cap checks as `post_reserve`, but does
@@ -1422,6 +1444,12 @@ must be requested before they can be executed.
 | `unlock_stake(account: Address)` | ledger admin | `()` | `NotLocked` | `stake_unlocked {account}` |
 | `stake_lock_until(account: Address)` | — | `Option<u64>` | — | — |
 | `is_stake_locked(account: Address)` | — | `bool` | — | — |
+| `get_balance()` | — | `i128` (the vault's balance read from the asset's SAC, not the tracked per-depositor sum) | — | — |
+| `is_approved_reserve(asset: Address)` | — | `bool` (an approved denomination, whether or not the whitelist currently gates deposits) | — | — |
+| `reserve_whitelist_enabled()` | — | `bool` | — | — |
+| `reserve_snapshots()` | — | `Vec<ReserveSnapshot>` (oldest first) | — | — |
+| `add_withdrawal_request(requester: Address, amount: i128, unlock_ledger: u32)` | requester | `()` | — | `withdrawal_queued {requester} amount, unlock_ledger` |
+| `get_withdrawal_queue(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, i128, u32)>` (requester, amount, unlock ledger; empty when nothing is pending) | — | — |
 | `pause()` | admin | `()` | `Paused` | `paused {by}` |
 | `unpause()` | admin | `()` | — | `unpaused {by}` |
 | `is_paused()` | — | `bool` | — | — |
