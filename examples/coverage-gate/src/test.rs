@@ -228,10 +228,9 @@ fn unlisted_asset_is_not_covered() {
         .env
         .register_stellar_asset_contract_v2(Address::generate(&f.env))
         .address();
-    assert!(
-        !(f.ledger
-            .is_covered(&other, &0, &u64::MAX, &Tier::Transcribed))
-    );
+    assert!(!f
+        .ledger
+        .is_covered(&other, &0, &u64::MAX, &Tier::Transcribed));
 }
 
 // ---- max_age --------------------------------------------------------------
@@ -336,10 +335,9 @@ fn archived_report_is_restored_and_judged_by_its_age() {
     // The host restores the entry and the figure still counts...
     assert!(f.gate.is_open());
     // ...but it is now over 90 days old, so any shorter max_age refuses it.
-    assert!(
-        !(f.ledger
-            .is_covered(&f.sac, &10_000, &(89 * DAY), &Tier::IssuerSigned))
-    );
+    assert!(!f
+        .ledger
+        .is_covered(&f.sac, &10_000, &(89 * DAY), &Tier::IssuerSigned));
 }
 
 // ---- the guide ------------------------------------------------------------

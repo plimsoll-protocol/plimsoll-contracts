@@ -29,6 +29,8 @@ mod ledger {
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/coverage_ledger.wasm");
 }
 
+// The generated vault client mirrors the 8-argument constructor.
+#[allow(clippy::too_many_arguments)]
 mod vault {
     #![allow(clippy::too_many_arguments)]
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/covered_vault.wasm");
@@ -107,7 +109,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
             MAX_AGE,
             vault::Tier::IssuerSigned,
             vault_admin.clone(),
-            50 * UNIT,
+            1_000 * UNIT,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
@@ -215,7 +217,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     assert!(ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned));
     // The vault's policy demands no more than the issuer tier, so an auditor
     // requirement is a different question with a different answer.
-    assert!(!(ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::AuditorSigned)));
+    assert!(!ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::AuditorSigned));
 
     // ---- 4. deposit -------------------------------------------------------
     let user = Address::generate(&env);
@@ -247,7 +249,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     assert_eq!(coverage.bps, 10_200);
     assert_eq!(coverage.supply_timestamp, now);
     assert_eq!(now - coverage.report_as_of, MAX_AGE + 1);
-    assert!(!(ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned)));
+    assert!(!ledger.is_covered(&sac, &MIN_BPS, &MAX_AGE, &ledger::Tier::IssuerSigned));
     assert!(!vault.can_deposit());
 
     // ---- 6. deposit refused -----------------------------------------------
@@ -305,6 +307,7 @@ fn upgrade_preserves_all_existing_storage_values() {
     let sac = handle.address();
     let issuer = handle.issuer().address();
 
+    let approver = Address::generate(&env);
     let vault_id = env.register(
         vault::WASM,
         (
@@ -314,8 +317,8 @@ fn upgrade_preserves_all_existing_storage_values() {
             MIN_BPS,
             MAX_AGE,
             vault::Tier::IssuerSigned,
-            admin.clone(),
-            50 * UNIT,
+            approver.clone(),
+            1_000 * UNIT,
         ),
     );
     let vault = vault::Client::new(&env, &vault_id);
