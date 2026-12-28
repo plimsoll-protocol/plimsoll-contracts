@@ -2,7 +2,7 @@
 //! cross-contract calls between them.
 #![no_std]
 
-use soroban_sdk::{contractclient, contracttype, Address, Bytes, BytesN, Env, String, Symbol, Vec};
+use soroban_sdk::{contractclient, contracttype, Address, Bytes, BytesN, Env, String, Symbol};
 
 pub mod attestation;
 mod ledger_client;
@@ -19,34 +19,22 @@ pub const INSTANCE_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 pub const INSTANCE_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 
 /// Minimum ledgers between proposing and executing an upgrade: one day at a
-/// 5-second close time. Long enough for watchers to alert and consumers to
-/// pause, short enough to ship a fix during an incident.
+/// 5-second close time.
 pub const UPGRADE_DELAY_LEDGERS: u32 = DAY_IN_LEDGERS;
 
 /// Seconds per ledger, used only to render an age in ledgers for display.
-/// Freshness itself is always judged in seconds.
 pub const SECONDS_PER_LEDGER: u64 = 5;
 
 /// Basis-point denominator: 10_000 bps = 100%.
 pub const BPS_DENOMINATOR: i128 = 10_000;
 
 /// Narrowest coverage a reserve report may claim: 1 bps, or 0.01%.
-///
-/// Amounts are in the asset's smallest unit, so a reporter who types whole
-/// units states a figure 10,000,000 times too small. The asset then reads as
-/// uncovered, which is indistinguishable from backing that has actually gone.
 pub const MIN_PLAUSIBLE_BPS: u32 = 1;
 
 /// Widest coverage a reserve report may claim: 1_000_000 bps, or 10,000%.
-///
-/// The mirror of the slip above, for a figure typed in units too small, and a
-/// ceiling on how over-backed an asset can be claimed to be before the claim
-/// says more about the reporter than the reserves.
 pub const MAX_PLAUSIBLE_BPS: u32 = 1_000_000;
 
-/// How many reporters one asset may hold unless the registry admin changes
-/// it. The registry stores the setting; the coverage ledger applies it when a
-/// reporter posts a figure for an asset for the first time.
+/// How many reporters one asset may hold unless the registry admin changes it.
 pub const DEFAULT_MAX_REPORTERS_PER_ASSET: u32 = 20;
 
 /// What a registered address is allowed to say.
@@ -89,6 +77,115 @@ impl Tier {
     pub const ALL_DESC: [Tier; 3] = [Tier::AuditorSigned, Tier::IssuerSigned, Tier::Transcribed];
 }
 
+/// The category a reporter's work falls under. Reporters also carry free-form
+/// `Symbol` tags in the registry; a category is the coarse, closed set a role
+/// maps onto, so a consumer can group reporters without reading tags.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Category {
+    General = 1,
+    Auditor = 2,
+    Transcriber = 3,
+    SupplyPoster = 4,
+}
+
+impl Category {
+    /// The default category tag for a registry role.
+    pub fn for_role(role: Role) -> Category {
+        match role {
+            Role::Auditor => Category::Auditor,
+            Role::Transcriber => Category::Transcriber,
+            Role::SupplyPoster => Category::SupplyPoster,
+            Role::Watcher => Category::General,
+        }
+    }
+}
+
+/// The shared cap on the self-assigned `Symbol` tags a reporter may hold.
+pub const MAX_REPORTER_TAGS: u32 = 5;
+
+/// Whether a registered reporter may currently post, taking the grace window
+/// after its registration expiry into account.
+///
+/// `Active` and `GracePeriod` both still permit posting; `GracePeriod` exists
+/// so a reporter, and anyone watching, can tell that the registration has
+/// lapsed and needs renewing before the window closes.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReporterStatus {
+    Active = 1,
+    GracePeriod = 2,
+    Inactive = 3,
+}
+
+/// The suggested TTL grace window: figures past `max_age` read as stale rather
+/// than uncovered for this long.
+pub const DEFAULT_GRACE_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// Convert a TTL grace window in ledgers to seconds, saturating rather than
+/// wrapping on an implausibly large window.
+pub fn grace_seconds(grace_ledgers: u32) -> u64 {
+    (grace_ledgers as u64).saturating_mul(SECONDS_PER_LEDGER)
+}
+
+/// A record that `sac` met a coverage policy at `certified_at`, valid through
+/// `expires_at`. `digest` binds the figures the ratio was computed from, so a
+/// holder can show which report and snapshot the certification rests on.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageCertification {
+    pub sac: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub bps: u32,
+    pub certified_at: u64,
+    pub expires_at: u64,
+    pub digest: BytesN<32>,
+}
+
+impl CoverageCertification {
+    /// True while the certification has not expired and the ratio it recorded
+    /// still meets the policy it was issued against.
+    pub fn is_valid(&self, now: u64) -> bool {
+        now <= self.expires_at && self.bps >= self.min_bps
+    }
+}
+
+/// How `coverage-ledger.coverage` combines the counting reserve reports of an
+/// asset.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AggregationStrategy {
+    /// Use the single freshest counting report. The default, and the rule the
+    /// ledger shipped with.
+    Freshest = 0,
+    /// Use the median reported reserve amount across counting reports.
+    Median = 1,
+    /// Use the arithmetic mean of the counting reserve amounts.
+    Mean = 2,
+    /// Use the lowest counting reserve amount (the most conservative).
+    Min = 3,
+}
+
+/// What kind of value a listed asset represents.
+///
+/// The numbers are stable codes: adding a variant appends, it never
+/// renumbers, so a stored tag keeps its meaning. A tag is a label only; it
+/// never changes coverage, listing or a gate.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AssetTag {
+    Stablecoin = 1,
+    Commodity = 2,
+    Fiat = 3,
+    Crypto = 4,
+    Other = 5,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {
@@ -108,24 +205,15 @@ pub struct PendingReporter {
 }
 
 /// Optional public details a reporter publishes about themselves.
-///
-/// Kept in its own storage key rather than added to `ReporterInfo`: changing
-/// that struct's field list would change the encoding of every existing
-/// reporter entry. A reporter with no metadata simply has no entry.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterMetadata {
-    /// A short display handle. `Symbol` limits it to 32 bytes of letters,
-    /// digits and underscores, so it is not the registered legal name.
     pub name: Option<Symbol>,
     pub website_uri: Option<String>,
-    /// Hash of the reporter's preferred contact details. The preimage is
-    /// never stored on-chain.
     pub contact_hash: Option<Bytes>,
 }
 
-/// One reporter in a reporter-registry `batch_register` call: the arguments
-/// `set_reporter` takes, so a batch is a list of those calls.
+/// One reporter in a reporter-registry `batch_register` call.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterEntry {
@@ -172,6 +260,11 @@ pub struct SupplySnapshot {
     pub poster: Address,
 }
 
+/// Version of the reporting protocol, stamped on every stored reserve report.
+/// Raise it when the rules a report is accepted under, or the meaning of its
+/// fields, change. `0` is reserved for reports stored before the field existed.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReserveReport {
@@ -182,6 +275,9 @@ pub struct ReserveReport {
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
     pub doc_uri: String,
+    /// [`PROTOCOL_VERSION`] when the report was stored. `0` marks a report
+    /// stored before the field existed.
+    pub protocol_version: u32,
 }
 
 #[contracttype]
@@ -249,8 +345,7 @@ pub struct PendingUpgrade {
 }
 
 /// `ceil(a * b / 10_000)` for non-negative `a` and `b`, or `None` when the
-/// result does not fit in `i128`. Splitting `b` by the denominator keeps the
-/// intermediate products small enough to check.
+/// result does not fit in `i128`.
 fn mul_div_ceil_bps(a: i128, b: i128) -> Option<i128> {
     let whole = b / BPS_DENOMINATOR;
     let part = b % BPS_DENOMINATOR;
@@ -260,8 +355,6 @@ fn mul_div_ceil_bps(a: i128, b: i128) -> Option<i128> {
 }
 
 /// `floor(remainder * 10_000 / supply)` for `0 <= remainder < supply`.
-/// The direct product is tried first; when it would overflow `i128`, a binary
-/// search over the 0..=9_999 result uses [`mul_div_ceil_bps`] instead.
 fn fractional_bps(remainder: i128, supply: i128) -> u32 {
     if let Some(scaled) = remainder.checked_mul(BPS_DENOMINATOR) {
         return (scaled / supply) as u32;
@@ -321,10 +414,21 @@ pub trait SupplyTokenInterface {
     fn total_supply(env: Env) -> i128;
 }
 
+/// The subset of a coverage hook contract that coverage-ledger calls.
+///
+/// The ledger notifies the registered hook after every write that can change
+/// an asset's coverage. The call is best effort: a hook that fails or traps
+/// is ignored, so it can never block a post.
+#[contractclient(name = "CoverageHookClient")]
+pub trait CoverageHookInterface {
+    fn coverage_changed(env: Env, asset: Address);
+}
+
 /// The subset of coverage-ledger that consumers call.
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
     fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
+    fn admin(env: Env) -> Address;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(
         env: Env,
@@ -394,11 +498,7 @@ mod test {
         }
 
         #[test]
-        fn bps_is_non_increasing_in_positive_supply(
-            reserves: i128,
-            a: i128,
-            b: i128,
-        ) {
+        fn bps_is_non_increasing_in_positive_supply(reserves: i128, a: i128, b: i128) {
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
             let lo = lo.max(1);
             let hi = hi.max(lo);
@@ -452,5 +552,67 @@ mod test {
     fn tiers_are_ordered() {
         assert!(Tier::AuditorSigned > Tier::IssuerSigned);
         assert!(Tier::IssuerSigned > Tier::Transcribed);
+    }
+
+    #[test]
+    fn every_role_maps_to_a_category() {
+        assert_eq!(Category::for_role(Role::Auditor), Category::Auditor);
+        assert_eq!(Category::for_role(Role::Transcriber), Category::Transcriber);
+        assert_eq!(
+            Category::for_role(Role::SupplyPoster),
+            Category::SupplyPoster
+        );
+        assert_eq!(Category::for_role(Role::Watcher), Category::General);
+    }
+
+    #[test]
+    fn grace_seconds_scales_by_the_ledger_interval() {
+        assert_eq!(grace_seconds(0), 0);
+        assert_eq!(grace_seconds(12), 12 * SECONDS_PER_LEDGER);
+        assert_eq!(
+            grace_seconds(DEFAULT_GRACE_LEDGERS),
+            DAY_IN_LEDGERS as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn grace_seconds_saturates_rather_than_wrapping() {
+        assert_eq!(
+            grace_seconds(u32::MAX),
+            u32::MAX as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn a_certification_is_valid_until_it_expires_or_falls_short() {
+        let env = Env::default();
+        let cert = CoverageCertification {
+            sac: Address::from_str(
+                &env,
+                "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG",
+            ),
+            min_bps: 10_000,
+            max_age: 86_400,
+            min_tier: Tier::Transcribed,
+            bps: 10_200,
+            certified_at: 1_700_000_000,
+            expires_at: 1_700_086_400,
+            digest: BytesN::from_array(&env, &[7u8; 32]),
+        };
+
+        assert!(cert.is_valid(cert.certified_at));
+        assert!(
+            cert.is_valid(cert.expires_at),
+            "the last second still counts"
+        );
+        assert!(!cert.is_valid(cert.expires_at + 1));
+
+        // A ratio below the policy it was issued against is never valid, even
+        // before expiry.
+        let short = CoverageCertification {
+            bps: 9_999,
+            ..cert.clone()
+        };
+        assert!(!short.is_valid(short.certified_at));
     }
 }

@@ -19,7 +19,7 @@ extern crate std;
 
 use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
 use covered_vault::{CoveredVault, CoveredVaultClient};
-use plimsoll_types::{Role, Tier};
+use plimsoll_types::{AggregationStrategy, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
@@ -282,7 +282,17 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let f = setup();
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger
+        .set_asset_tag(&f.sac, &plimsoll_types::AssetTag::Stablecoin);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    let hook = Address::generate(&f.env);
+    f.ledger.set_coverage_hook(&Some(hook));
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.set_coverage_hook(&None);
     events.extend(take(&f.env, &f.ledger_id));
 
     let sequence = f.env.ledger().sequence();
@@ -325,65 +335,61 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
-    // The registry address stands in as the token: enabling does not call it,
-    // and the event only records the opt-in.
     f.ledger.enable_native_supply(&f.sac, &f.registry_id);
     events.extend(take(&f.env, &f.ledger_id));
-
     f.ledger.pause();
     events.extend(take(&f.env, &f.ledger_id));
-
     f.ledger.unpause();
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger
+        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
     events.extend(take(&f.env, &f.ledger_id));
 
     f.ledger
         .batch_delist(&soroban_sdk::vec![&f.env, f.sac.clone()]);
     events.extend(take(&f.env, &f.ledger_id));
-
     let next_admin = Address::generate(&f.env);
     f.ledger.transfer_admin(&next_admin);
     events.extend(take(&f.env, &f.ledger_id));
-
     let wasm_hash = f
         .env
         .deployer()
         .upload_contract_wasm(Bytes::from_slice(&f.env, UPGRADE_WASM));
     f.ledger.propose_upgrade(&wasm_hash);
     events.extend(take(&f.env, &f.ledger_id));
-
     f.ledger.cancel_upgrade();
     events.extend(take(&f.env, &f.ledger_id));
-
     f.ledger.propose_upgrade(&wasm_hash);
     events.extend(take(&f.env, &f.ledger_id));
-
     f.env
         .ledger()
         .set_sequence_number(1_000 + plimsoll_types::UPGRADE_DELAY_LEDGERS);
     f.ledger.execute_upgrade();
     events.extend(take(&f.env, &f.ledger_id));
 
-    // Sanity: every event type in docs/EVENTS.md is represented.
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
         "asset_delisted",
+        "asset_tagged",
+        "coverage_hook_set",
         "supply_posted",
         "reserve_posted",
+        "reserve_delta_posted",
+        "supply_feed_set",
+        "supply_feed_cleared",
+        "report_rate_limit_set",
         "native_supply_enabled",
         "paused",
         "unpaused",
+        "aggregation_strategy_set",
         "admin_transferred",
         "upgrade_proposed",
         "upgrade_cancelled",
         "upgrade_executed",
     ] {
-        assert!(
-            names.contains(&expected),
-            "the harness did not emit {expected}; events: {names:?}"
-        );
+        assert!(names.contains(&expected), "missing {expected}: {names:?}");
     }
-
     assert_snapshot(
         "coverage-ledger.events.json",
         &render_snapshot("coverage-ledger", &events),
@@ -394,7 +400,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
 fn covered_vault_event_schema_matches_the_snapshot() {
     let f = setup();
     f.ledger.list_asset(&f.sac);
-
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
         &f.poster,
@@ -411,8 +416,8 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &BytesN::from_array(&f.env, &[2; 32]),
         &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
     );
-
     let vault_admin = Address::generate(&f.env);
+    let approver = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
@@ -428,13 +433,12 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
     let user = Address::generate(&f.env);
+    let treasury = Address::generate(&f.env);
     soroban_sdk::token::StellarAssetClient::new(&f.env, &f.sac).mint(&user, &(100 * UNIT));
 
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
-
     vault.deposit(&user, &(40 * UNIT));
     events.extend(take(&f.env, &vault_id));
-
     vault.request_withdraw(&user, &(10 * UNIT));
     events.extend(take(&f.env, &vault_id));
     vault.execute_withdraw(&user);
@@ -449,18 +453,26 @@ fn covered_vault_event_schema_matches_the_snapshot() {
 
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
+        "reserve_approval_changed",
+        "reserve_whitelist_toggled",
+        "paused",
+        "unpaused",
+        "fee_set",
+        "fee_charged",
         "deposited",
         "withdrawal_queued",
         "withdrawn",
         "vault_admin_proposed",
         "vault_admin_transferred",
+        "coverage_floor_updated",
+        "asset_at_risk",
+        "asset_recovered",
     ] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"
         );
     }
-
     assert_snapshot(
         "covered-vault.events.json",
         &render_snapshot("covered-vault", &events),

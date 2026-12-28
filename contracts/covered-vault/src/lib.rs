@@ -3,6 +3,13 @@
 //! withdrawals require a secondary approver, regardless of coverage status.
 #![allow(clippy::too_many_arguments)]
 #![no_std]
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::needless_borrows_for_generic_args)]
+
+mod audit;
+mod health;
+
+pub use audit::{AuditAction, AuditEntry};
 
 use plimsoll_types::{
     coverage_bps, CoverageLedgerClient, CoverageStatus, Tier, WithdrawalRequest,
@@ -13,15 +20,15 @@ use soroban_sdk::{
     panic_with_error, token, Address, Env, Vec,
 };
 
-/// Contract version. Increment on every behavioural change.
 const VERSION: u32 = 1;
 
-// Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Covered Vault");
 contractmeta!(
     key = "repository",
     val = "https://github.com/plimsoll-protocol/plimsoll-contracts"
 );
+/// Largest fee the vault may charge on a deposit: 1_000 bps, or 10%.
+const MAX_FEE_BPS: u32 = 1_000;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,8 +44,15 @@ pub struct VaultConfig {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingWithdrawal {
+    pub amount: i128,
+    pub available_at: u64,
+}
+
+#[contracttype]
 #[derive(Clone)]
-enum DataKey {
+pub(crate) enum DataKey {
     Admin,
     Config,
     Balance(Address),
@@ -46,8 +60,29 @@ enum DataKey {
     PendingAdmin,
     WithdrawalDelay,
     PendingWithdrawal(Address),
+    /// Whether the reserve denomination whitelist gates deposits. Absent
+    /// means disabled, so vaults deployed before the whitelist keep
+    /// accepting their configured asset until an admin opts in.
+    ReserveWhitelistEnabled,
+    /// One approved reserve denomination.
+    ApprovedReserve(Address),
+    /// Bounded ring of recent reserve snapshots, oldest first.
+    ReserveSnapshots,
+    /// Minimum coverage ratio (bps) the asset must keep to stay healthy.
+    /// Absent means `VaultConfig::min_bps`.
+    CoverageFloor,
+    /// Whether the asset is currently marked at-risk. Absent means healthy.
+    AtRisk,
+    /// Timestamp until which an account's stake is locked from withdrawal.
+    Lock(Address),
+    /// Fee taken from each deposit, in basis points. Absent means none.
+    FeeBps,
+    /// The address a deposit fee is paid to.
+    FeeRecipient,
 }
 
+/// The vault's reserve position as recorded at one ledger: the configured
+/// asset and the vault's whole token balance at that moment.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PendingWithdrawal {
@@ -80,6 +115,26 @@ pub struct Deposited {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeSet {
+    #[topic]
+    pub recipient: Address,
+    pub fee_bps: u32,
+}
+
+/// The part of a deposit the vault kept for the fee recipient.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeCharged {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub recipient: Address,
+    pub fee: i128,
+    pub net: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Withdrawn {
     #[topic]
     pub to: Address,
@@ -96,8 +151,6 @@ pub struct WithdrawalQueued {
     pub available_at: u64,
 }
 
-/// The asset is not covered by the vault's config after a deposit that
-/// succeeded, so a keeper watching this vault can restate reserves.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageDropped {
@@ -139,7 +192,7 @@ fn admin(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Admin)
-        .expect("admin is set in the constructor")
+        .unwrap_or_else(|| unreachable!("admin is set in the constructor"))
 }
 
 fn bump_instance(env: &Env) {
@@ -148,46 +201,11 @@ fn bump_instance(env: &Env) {
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
 }
 
-fn config(env: &Env) -> VaultConfig {
+pub(crate) fn config(env: &Env) -> VaultConfig {
     env.storage()
         .instance()
         .get(&DataKey::Config)
         .unwrap_or_else(|| unreachable!("config is set in the constructor"))
-}
-
-fn read_withdrawal_queue(env: &Env) -> Vec<WithdrawalRequest> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<WithdrawalRequest>>(&DataKey::WithdrawalQueue)
-        .unwrap_or_else(|| Vec::new(env))
-}
-
-fn write_withdrawal_queue(env: &Env, queue: &Vec<WithdrawalRequest>) {
-    env.storage()
-        .persistent()
-        .set(&DataKey::WithdrawalQueue, queue);
-    env.storage().persistent().extend_ttl(
-        &DataKey::WithdrawalQueue,
-        PERSISTENT_THRESHOLD,
-        PERSISTENT_EXTEND_TO,
-    );
-}
-
-fn pending_admin(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&DataKey::PendingAdmin)
-}
-
-/// The coverage check `deposit` makes, with the stored config.
-fn is_open(env: &Env, cfg: &VaultConfig) -> bool {
-    matches!(
-        CoverageLedgerClient::new(env, &cfg.ledger).is_covered(
-            &cfg.asset,
-            &cfg.min_bps,
-            &cfg.max_age,
-            &cfg.min_tier,
-        ),
-        CoverageStatus::Covered(_)
-    )
 }
 
 fn balance_of(env: &Env, who: &Address) -> i128 {
@@ -231,6 +249,120 @@ fn set_balance(env: &Env, who: &Address, amount: i128) {
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
 }
 
+fn read_withdrawal_queue(env: &Env) -> Vec<WithdrawalRequest> {
+    env.storage()
+        .persistent()
+        .get::<_, Vec<WithdrawalRequest>>(&DataKey::WithdrawalQueue)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn write_withdrawal_queue(env: &Env, queue: &Vec<WithdrawalRequest>) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::WithdrawalQueue, queue);
+    env.storage().persistent().extend_ttl(
+        &DataKey::WithdrawalQueue,
+        PERSISTENT_THRESHOLD,
+        PERSISTENT_EXTEND_TO,
+    );
+}
+
+fn pending_admin(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::PendingAdmin)
+}
+
+/// The coverage check `deposit` makes, with the stored config.
+fn is_open(env: &Env, cfg: &VaultConfig) -> bool {
+    matches!(
+        CoverageLedgerClient::new(env, &cfg.ledger).is_covered(
+            &cfg.asset,
+            &cfg.min_bps,
+            &cfg.max_age,
+            &cfg.min_tier,
+        ),
+        CoverageStatus::Covered(_)
+    )
+}
+
+fn reserve_whitelist_enabled(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReserveWhitelistEnabled)
+        .unwrap_or(false)
+}
+
+fn is_approved_reserve(env: &Env, asset: &Address) -> bool {
+    let key = DataKey::ApprovedReserve(asset.clone());
+    let approved = env.storage().persistent().get::<_, bool>(&key);
+    if approved.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    approved.unwrap_or(false)
+}
+
+/// Whether a deposit of the configured asset passes the denomination
+/// whitelist: always while it is disabled (the pre-whitelist behaviour),
+/// only for an approved asset once an admin enables it.
+fn reserve_asset_accepted(env: &Env, cfg: &VaultConfig) -> bool {
+    !reserve_whitelist_enabled(env) || is_approved_reserve(env, &cfg.asset)
+}
+
+fn read_reserve_snapshots(env: &Env) -> Vec<ReserveSnapshot> {
+    let key = DataKey::ReserveSnapshots;
+    let snapshots = env
+        .storage()
+        .persistent()
+        .get::<_, Vec<ReserveSnapshot>>(&key);
+    if snapshots.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    snapshots.unwrap_or_else(|| Vec::new(env))
+}
+
+/// Record the vault's current token balance as a reserve snapshot. A second
+/// record in the same ledger replaces the first, so the ring holds the last
+/// state of each of the most recent `MAX_RESERVE_SNAPSHOTS` ledgers that saw
+/// a balance change or an admin record.
+fn record_reserve_snapshot(env: &Env, cfg: &VaultConfig) -> ReserveSnapshot {
+    let snapshot = ReserveSnapshot {
+        asset: cfg.asset.clone(),
+        total_reserves: token::TokenClient::new(env, &cfg.asset)
+            .balance(&env.current_contract_address()),
+        ledger: env.ledger().sequence(),
+        timestamp: env.ledger().timestamp(),
+    };
+    let existing = read_reserve_snapshots(env);
+    let mut snapshots = Vec::new(env);
+    for entry in existing.iter() {
+        if entry.ledger != snapshot.ledger {
+            snapshots.push_back(entry);
+        }
+    }
+    snapshots.push_back(snapshot.clone());
+    while snapshots.len() > MAX_RESERVE_SNAPSHOTS {
+        snapshots.remove(0);
+    }
+    env.storage()
+        .persistent()
+        .set(&DataKey::ReserveSnapshots, &snapshots);
+    env.storage().persistent().extend_ttl(
+        &DataKey::ReserveSnapshots,
+        PERSISTENT_THRESHOLD,
+        PERSISTENT_EXTEND_TO,
+    );
+    ReserveSnapshotRecorded {
+        asset: snapshot.asset.clone(),
+        total_reserves: snapshot.total_reserves,
+        ledger: snapshot.ledger,
+    }
+    .publish(env);
+    snapshot
+}
+
 #[contractimpl]
 impl CoveredVault {
     /// Initialises the vault.
@@ -263,7 +395,7 @@ impl CoveredVault {
             .instance()
             .set(&DataKey::WithdrawalDelay, &0u64);
         let cfg = VaultConfig {
-            admin,
+            admin: admin.clone(),
             ledger,
             asset,
             min_bps,
@@ -313,6 +445,33 @@ impl CoveredVault {
         .publish(&env);
     }
 
+    /// Freeze this vault: deposits and withdrawals are rejected until
+    /// [`CoveredVault::unpause`] is called. The pause is per-vault; it does not
+    /// touch the coverage ledger or any other vault. Idempotent and emits
+    /// `paused {by}`.
+    pub fn pause(env: Env) {
+        let by = admin(&env);
+        by.require_auth();
+        env.storage().instance().set(&DataKey::Paused, &true);
+        bump_instance(&env);
+        Paused { by }.publish(&env);
+    }
+
+    /// Lift a pause previously asserted with [`CoveredVault::pause`]. Admin
+    /// only; idempotent and emits `unpaused {by}`.
+    pub fn unpause(env: Env) {
+        let by = admin(&env);
+        by.require_auth();
+        env.storage().instance().set(&DataKey::Paused, &false);
+        bump_instance(&env);
+        Unpaused { by }.publish(&env);
+    }
+
+    /// Whether this vault is currently frozen by its admin.
+    pub fn is_paused(env: Env) -> bool {
+        paused_flag(&env)
+    }
+
     /// Replace `min_bps`, `max_age`, and `min_tier` atomically. Only the
     /// stored admin may call this.
     pub fn update_thresholds(env: Env, min_bps: u32, max_age: u64, min_tier: Tier) {
@@ -337,6 +496,35 @@ impl CoveredVault {
         .publish(&env);
     }
 
+    /// Set the fee taken from each deposit, in basis points, and the address
+    /// that receives it. Admin-gated; at most `MAX_FEE_BPS = 1_000` (10%).
+    ///
+    /// # Errors
+    /// * [`VaultError::InvalidFee`] when `fee_bps` is above `MAX_FEE_BPS`
+    pub fn set_fee(env: Env, fee_bps: u32, recipient: Address) {
+        config(&env).admin.require_auth();
+        if fee_bps > MAX_FEE_BPS {
+            panic_with_error!(&env, VaultError::InvalidFee);
+        }
+        env.storage().instance().set(&DataKey::FeeBps, &fee_bps);
+        env.storage()
+            .instance()
+            .set(&DataKey::FeeRecipient, &recipient);
+        bump_instance(&env);
+        FeeSet { recipient, fee_bps }.publish(&env);
+    }
+
+    /// The fee taken from each deposit, in basis points; `0` when it was never
+    /// set.
+    pub fn fee_bps(env: Env) -> u32 {
+        stored_fee_bps(&env)
+    }
+
+    /// The address that receives the fee, or `None` when it was never set.
+    pub fn fee_recipient(env: Env) -> Option<Address> {
+        stored_fee_recipient(&env)
+    }
+
     /// Accept a deposit from `from` while coverage is open.
     ///
     /// # Arguments
@@ -351,64 +539,79 @@ impl CoveredVault {
     /// * [`Deposited`] on success
     pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
         from.require_auth();
+        require_not_paused(&env);
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
         let cfg = config(&env);
+        if !reserve_asset_accepted(&env, &cfg) {
+            panic_with_error!(&env, VaultError::ReserveAssetNotApproved);
+        }
         if !is_open(&env, &cfg) {
             panic_with_error!(&env, VaultError::NotCovered);
         }
+        // The fee is rounded down, so the depositor is never charged more than
+        // the stated rate, and a fee of zero keeps the pre-fee behaviour.
+        let rate = stored_fee_bps(&env);
+        let fee = if rate == 0 {
+            0
+        } else {
+            amount
+                .checked_mul(rate as i128)
+                .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidAmount))
+                / 10_000
+        };
+        let recipient = stored_fee_recipient(&env);
         token::TokenClient::new(&env, &cfg.asset).transfer(
             &from,
-            env.current_contract_address(),
+            &env.current_contract_address(),
             &amount,
         );
+        if fee > 0 {
+            let recipient = recipient
+                .clone()
+                .unwrap_or_else(|| unreachable!("a fee rate implies a recipient"));
+            token::TokenClient::new(&env, &cfg.asset).transfer(
+                &env.current_contract_address(),
+                &recipient,
+                &fee,
+            );
+        }
+        let net = amount - fee;
         let new_balance = balance_of(&env, &from)
-            .checked_add(amount)
+            .checked_add(net)
             .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidAmount));
         set_balance(&env, &from, new_balance);
         bump_instance(&env);
         Deposited {
-            from,
+            from: from.clone(),
             amount,
             balance_after: new_balance,
         }
         .publish(&env);
-        // Ask again now that the deposit is in the books. A deposit writes no
-        // figure `is_covered` reads, so a ledger that behaves as SPEC.md says
-        // answers as it did at the gate; this fires only when the answer moves
-        // between the two reads, which is what a keeper needs to hear about.
         if !is_open(&env, &cfg) {
             CoverageDropped {
                 asset: cfg.asset.clone(),
             }
             .publish(&env);
         }
+        // Keep the floor marker current when a deposit can move it: either
+        // the floor is stricter than the gate just passed, or the asset was
+        // already marked at-risk. The default floor equals `min_bps`, so a
+        // healthy vault costs no extra ledger call here.
+        if marked_at_risk(&env) || coverage_floor(&env, &cfg) > cfg.min_bps {
+            refresh_at_risk(&env, &cfg);
+        }
         new_balance
     }
 
-    /// Withdraw `amount` from the caller's vault balance. Never blocked by
-    /// coverage — users can always exit regardless of coverage status.
-    ///
-    /// Uses the checks-effects-interactions pattern: the internal balance is
-    /// decremented before the token transfer, making re-entrancy from the SAC
-    /// callback unable to observe the pre-withdrawal balance.
-    ///
-    /// # Arguments
-    /// * `to` - the withdrawer; must authorise this call
-    /// * `amount` - asset units to withdraw; must be positive
-    ///
-    /// # Errors
-    /// * [`VaultError::InvalidAmount`] when `amount ≤ 0`
-    /// * [`VaultError::InsufficientBalance`] when `amount > current_balance`
-    ///
-    /// # Events
-    /// * [`Withdrawn`] on success
     pub fn withdraw(env: Env, to: Address, amount: i128) -> i128 {
         to.require_auth();
+        require_not_paused(&env);
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
+        require_not_locked(&env, &to);
         let cfg = config(&env);
         let current = balance_of(&env, &to);
         if amount > current {
@@ -470,8 +673,11 @@ impl CoveredVault {
         available_at
     }
 
+    /// Execute a queued withdrawal after its delay has elapsed.
     pub fn execute_withdraw(env: Env, to: Address) -> i128 {
         to.require_auth();
+        require_not_paused(&env);
+        require_not_locked(&env, &to);
         let pending = match pending_withdrawal(&env, &to) {
             Some(pending) => pending,
             None => panic_with_error!(&env, VaultError::NoPendingWithdrawal),
@@ -541,12 +747,153 @@ impl CoveredVault {
         config(&env)
     }
 
-    /// Return `true` when a positive deposit would pass the coverage gate right now.
     pub fn can_deposit(env: Env) -> bool {
-        is_open(&env, &config(&env))
+        let cfg = config(&env);
+        reserve_asset_accepted(&env, &cfg) && is_open(&env, &cfg)
     }
 
-    /// The contract version, raised on every behavioural change.
+    /// Approve or remove `asset` as a reserve denomination. Admin only.
+    /// Setting the state it already has is a no-op; returns whether the
+    /// set changed. Approval alone does not gate deposits: see
+    /// [`CoveredVault::set_reserve_whitelist_enabled`]. Removal never
+    /// affects existing balances or withdrawals.
+    pub fn set_approved_reserve(env: Env, asset: Address, approved: bool) -> bool {
+        admin(&env).require_auth();
+        if is_approved_reserve(&env, &asset) == approved {
+            return false;
+        }
+        let key = DataKey::ApprovedReserve(asset.clone());
+        if approved {
+            env.storage().persistent().set(&key, &true);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        bump_instance(&env);
+        ReserveApprovalChanged { asset, approved }.publish(&env);
+        true
+    }
+
+    /// Whether `asset` is an approved reserve denomination, regardless of
+    /// whether the whitelist currently gates deposits.
+    pub fn is_approved_reserve(env: Env, asset: Address) -> bool {
+        is_approved_reserve(&env, &asset)
+    }
+
+    /// Turn the reserve denomination whitelist on or off. Admin only. It is
+    /// off by default, including on vaults deployed before it existed, so
+    /// enabling it is the deliberate step that starts refusing deposits of
+    /// an unapproved configured asset with
+    /// [`VaultError::ReserveAssetNotApproved`].
+    pub fn set_reserve_whitelist_enabled(env: Env, enabled: bool) {
+        admin(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReserveWhitelistEnabled, &enabled);
+        bump_instance(&env);
+        ReserveWhitelistToggled { enabled }.publish(&env);
+    }
+
+    pub fn reserve_whitelist_enabled(env: Env) -> bool {
+        reserve_whitelist_enabled(&env)
+    }
+
+    /// Record a reserve snapshot of the vault's current token balance.
+    /// Admin only, so the bounded ring cannot be churned by anyone else;
+    /// deposits and withdrawals record one automatically.
+    pub fn record_reserve_snapshot(env: Env) -> ReserveSnapshot {
+        admin(&env).require_auth();
+        let snapshot = record_reserve_snapshot(&env, &config(&env));
+        bump_instance(&env);
+        snapshot
+    }
+
+    /// The reserve snapshot recorded at or before `ledger`, or `None` when
+    /// the ring holds nothing that old. Soroban cannot reconstruct state at
+    /// a past ledger, so this answers only from snapshots recorded since
+    /// this feature was deployed, at most `MAX_RESERVE_SNAPSHOTS` of them;
+    /// older history lives in events, off-chain.
+    pub fn reserve_snapshot_at(env: Env, ledger: u32) -> Option<ReserveSnapshot> {
+        let mut best: Option<ReserveSnapshot> = None;
+        for entry in read_reserve_snapshots(&env).iter() {
+            if entry.ledger <= ledger
+                && best
+                    .as_ref()
+                    .is_none_or(|current| entry.ledger >= current.ledger)
+            {
+                best = Some(entry);
+            }
+        }
+        best
+    }
+
+    pub fn latest_reserve_snapshot(env: Env) -> Option<ReserveSnapshot> {
+        read_reserve_snapshots(&env).last()
+    }
+
+    /// Every retained reserve snapshot, oldest first.
+    pub fn reserve_snapshots(env: Env) -> Vec<ReserveSnapshot> {
+        read_reserve_snapshots(&env)
+    }
+
+    /// Audit entries from sequence `start`, oldest first, at most 50 per call.
+    pub fn get_audit_log(env: Env, start: u64, limit: u32) -> soroban_sdk::Vec<AuditEntry> {
+        audit::page(&env, start, limit)
+    }
+
+    /// Number of audit entries written so far.
+    pub fn audit_log_count(env: Env) -> u64 {
+        audit::count(&env)
+    }
+
+    /// Set the minimum coverage ratio (bps) the asset must maintain to stay
+    /// healthy. A value of zero is rejected; the floor is always positive.
+    /// Changing the floor affects the next `sync_at_risk` call, not past
+    /// events or deposit results.
+    pub fn set_coverage_floor(env: Env, floor_bps: u32) {
+        admin(&env).require_auth();
+        if floor_bps == 0 {
+            panic_with_error!(&env, VaultError::InvalidCoverageFloor);
+        }
+        let cfg = config(&env);
+        let old_floor_bps = coverage_floor(&env, &cfg);
+        env.storage()
+            .instance()
+            .set(&DataKey::CoverageFloor, &floor_bps);
+        bump_instance(&env);
+        CoverageFloorUpdated {
+            old_floor_bps,
+            new_floor_bps: floor_bps,
+        }
+        .publish(&env);
+    }
+
+    /// The coverage floor in bps. Defaults to the deposit gate's `min_bps`
+    /// until an admin sets a separate floor.
+    pub fn coverage_floor_bps(env: Env) -> u32 {
+        coverage_floor(&env, &config(&env))
+    }
+
+    /// Whether the asset is currently marked at-risk. The marker changes only
+    /// through `sync_at_risk`, so it is an on-chain state a keeper or UI can
+    /// read without calling the ledger.
+    pub fn is_at_risk(env: Env) -> bool {
+        marked_at_risk(&env)
+    }
+
+    /// Permissionless keeper hook: evaluate the asset's current coverage
+    /// against the configured floor, mark it at-risk when coverage is below
+    /// the floor (or missing), and clear the marker when coverage recovers.
+    /// Returns the resulting at-risk state. Emits `asset_at_risk` or
+    /// `asset_recovered` only on a change of state.
+    pub fn sync_at_risk(env: Env) -> bool {
+        let cfg = config(&env);
+        bump_instance(&env);
+        refresh_at_risk(&env, &cfg)
+    }
+
     pub fn version(_env: Env) -> u32 {
         VERSION
     }

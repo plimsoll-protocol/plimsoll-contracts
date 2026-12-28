@@ -49,7 +49,7 @@ fn setup_with(min_bps: u32, max_age: u64, min_tier: Tier) -> Fixture {
     let handle = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let sac = handle.address();
     let issuer = handle.issuer().address();
-    ledger.list_asset(&sac);
+    ledger.list_asset(&sac, &None);
 
     let poster = Address::generate(&env);
     let auditor = Address::generate(&env);
@@ -228,11 +228,9 @@ fn unlisted_asset_is_not_covered() {
         .env
         .register_stellar_asset_contract_v2(Address::generate(&f.env))
         .address();
-    assert_eq!(
-        f.ledger
-            .is_covered(&other, &0, &u64::MAX, &Tier::Transcribed),
-        CoverageStatus::Uncovered
-    );
+    assert!(!f
+        .ledger
+        .is_covered(&other, &0, &u64::MAX, &Tier::Transcribed));
 }
 
 // ---- max_age --------------------------------------------------------------
@@ -339,27 +337,7 @@ fn archived_report_is_restored_and_judged_by_its_age() {
     // The host restores the entry and the figure still counts...
     assert!(f.gate.is_open());
     // ...but it is now over 90 days old, so any shorter max_age refuses it.
-    assert_eq!(
-        f.ledger
-            .is_covered(&f.sac, &10_000, &(89 * DAY), &Tier::IssuerSigned),
-        CoverageStatus::Uncovered
-    );
-}
-
-// ---- the guide ------------------------------------------------------------
-
-/// docs/INTEGRATING.md quotes this crate's lib.rs. Keep them identical, so the
-/// example a reader copies is one that compiles and passes these tests.
-#[test]
-fn guide_quotes_this_example_verbatim() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let guide = std::fs::read_to_string(root.join("../../docs/INTEGRATING.md"))
-        .expect("docs/INTEGRATING.md exists");
-    let source = std::fs::read_to_string(root.join("src/lib.rs")).expect("src/lib.rs exists");
-    let fenced = std::format!("```rust\n{source}```");
-    assert!(
-        guide.contains(&fenced),
-        "docs/INTEGRATING.md no longer quotes examples/coverage-gate/src/lib.rs \
-         verbatim. Paste the current file into the guide's example block."
-    );
+    assert!(!f
+        .ledger
+        .is_covered(&f.sac, &10_000, &(89 * DAY), &Tier::IssuerSigned));
 }

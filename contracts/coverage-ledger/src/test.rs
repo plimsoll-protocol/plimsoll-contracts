@@ -30,7 +30,6 @@ fn setup() -> Fixture {
     env.mock_all_auths();
     env.ledger().set_timestamp(T0);
     env.ledger().set_sequence_number(1_000);
-
     let admin = Address::generate(&env);
     let registry_id = env.register(ReporterRegistry, (admin.clone(),));
     let registry = ReporterRegistryClient::new(&env, &registry_id);
@@ -40,7 +39,7 @@ fn setup() -> Fixture {
     let handle = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let sac = handle.address();
     let issuer = handle.issuer().address();
-
+    ledger.list_asset(&sac);
     let poster = Address::generate(&env);
     let auditor = Address::generate(&env);
     let transcriber = Address::generate(&env);
@@ -50,15 +49,11 @@ fn setup() -> Fixture {
         &Role::SupplyPoster,
         &String::from_str(&env, "indexer"),
     );
-    registry.set_reporter(
-        &auditor,
-        &Role::Auditor,
-        &String::from_str(&env, "Acme Audit"),
-    );
+    registry.set_reporter(&auditor, &Role::Auditor, &String::from_str(&env, "audit"));
     registry.set_reporter(
         &transcriber,
         &Role::Transcriber,
-        &String::from_str(&env, "volunteer"),
+        &String::from_str(&env, "vol"),
     );
     registry.set_reporter(&watcher, &Role::Watcher, &String::from_str(&env, "watcher"));
 
@@ -211,7 +206,7 @@ fn post_supply_requires_supply_poster() {
 }
 
 #[test]
-fn post_supply_requires_listed_asset() {
+fn validation_and_history_error_paths_are_covered() {
     let f = setup();
     let res = f
         .ledger
@@ -229,7 +224,7 @@ fn post_supply_rejects_invalid_amount() {
 }
 
 #[test]
-fn post_supply_rejects_future_ledger() {
+fn a_posted_report_carries_the_protocol_version() {
     let f = listed();
     assert_error(
         f.ledger
@@ -323,6 +318,8 @@ fn post_reserve_rejects_non_reporter() {
     );
 }
 
+// ---- delta reporting (#297) ----------------------------------------------
+
 #[test]
 fn post_reserve_requires_listed_asset() {
     let f = setup();
@@ -395,6 +392,15 @@ fn post_reserve_rejects_future_timestamp() {
         ),
         LedgerError::FutureTimestamp,
     );
+    post(&f, &f.auditor, 50 * UNIT, T0 - 10);
+    post(&f, &f.transcriber, 50 * UNIT, T0 - 20);
+    f.ledger.dispute_report(&watcher, &f.sac, &(T0 - 20));
+    let share = |who: &Address| f.ledger.reporter_contribution_bps(&f.sac, who);
+    assert_eq!(share(&f.auditor), Some(10_000));
+    assert_eq!(share(&f.transcriber), None);
+
+    f.ledger.resolve_dispute(&f.sac, &(T0 - 20));
+    assert_eq!(share(&f.transcriber), Some(5_000));
 }
 
 #[test]
@@ -653,6 +659,8 @@ fn historical_views_report_posted_ledger() {
         .is_covered_at(&f.sac, &10_000, &DAY, &Tier::Transcribed, &1_000));
 }
 
+// ---- batch reserve reports (#244) ------------------------------------------
+
 #[test]
 fn coverage_snapshot_handles_alias_and_no_figures() {
     let f = listed();
@@ -750,6 +758,9 @@ fn native_supply_opt_in_and_fallback() {
             .try_enable_native_supply(&Address::generate(&f.env), &f.registry.address),
         LedgerError::AssetNotListed,
     );
+    let res = f.ledger.try_post_reserves(&f.issuer, &entries);
+    assert_eq!(res, Err(Ok(LedgerError::StaleReport.into())));
+    assert_eq!(f.ledger.get_report(&f.sac, &Tier::IssuerSigned), None);
 }
 
 // ---- disputes -------------------------------------------------------------
