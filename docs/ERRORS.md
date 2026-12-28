@@ -150,85 +150,67 @@ registered reporter updating their own entry.
 - **Cause:** The action's `executable_at_ledger` has not been reached yet.
 - **Remedy:** Wait until the current ledger sequence is at least `executable_at_ledger` (24 hours after the proposal).
 
-### 21 `AlreadyEndorsed`
+- **Raised by:** `propose_registration(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `confirm_window_ledgers` is `0`.
+- **Remedy:** Pass a positive confirmation window in ledgers.
 
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The endorser has already endorsed this pending applicant.
-- **Remedy:** Read `endorsements_of(applicant)`; no second endorsement is
-  needed. Withdraw the existing one with `withdraw_endorsement` first if you
-  want to change your vote.
+### 14 `PendingRegistrationNotFound`
 
-### 22 `EndorsementNotFound`
+- **Raised by:** `confirm_registration(reporter)`.
+- **Cause:** No pending registration exists for `reporter`.
+- **Remedy:** Have the admin call `propose_registration` first.
 
-- **Raised by:** `reporter-registry.withdraw_endorsement`.
-- **Cause:** The caller has no stored endorsement for that applicant.
-- **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
-  endorsement you gave.
+### 15 `RegistrationExpired`
 
-### 23 `TooManyEndorsements`
+- **Raised by:** `confirm_registration(reporter)`.
+- **Cause:** The current ledger sequence is past `expires_at_ledger`.
+- **Remedy:** Clean up with `cleanup_expired_registration` and have the admin
+  re-register the reporter.
 
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The applicant already has the maximum of 16 valid endorsements.
-- **Remedy:** No more endorsements are needed. Ask an existing endorser to
-  withdraw one before adding another.
+### 16 `InvalidMaxReporters`
 
-### 24 `InsufficientEndorsements`
+- **Raised by:** `set_max_reporters`.
+- **Cause:** `max` is `0`.
+- **Remedy:** Pass a cap of at least `1`.
 
-- **Raised by:** `reporter-registry.confirm_registration`.
-- **Cause:** The endorsement threshold is greater than zero and the applicant
-  has fewer valid endorsements than the threshold.
-- **Remedy:** Wait for enough registered reporters to call `endorse`, then
-  confirm again before the registration window expires.
+### 17 `EmptyBatch`
 
-### 25 `SelfEndorsement`
+- **Raised by:** `register_reporter(reporter, name)`.
+- **Cause:** The address already has a role. Self-registration only creates a
+  new supply-poster entry and cannot replace an admin-managed role.
+- **Remedy:** Continue using the existing role, or ask the registry admin to
+  change it with `set_reporter`.
 
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The endorser and applicant are the same address.
-- **Remedy:** Have a different registered reporter endorse the applicant.
+### 20 `NotReporter`
 
-### 26 `InvalidInactivityPolicy`
+- **Raised by:** `propose_admin`, `vote_admin`.
+- **Cause:** The caller is not an active registered reporter.
+- **Remedy:** Only an active reporter may propose or vote on a new admin.
 
-- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
-- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
-  window would start before the reporter could ever be active. A threshold of
-  `0` disables inactivity tracking and requires `warning_secs = 0`.
-- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
-  policy, or a warning lead time shorter than or equal to the suspension
-  threshold.
+### 21 `NoAdminProposal`
 
-### 27 `NotWhitelisted`
+- **Raised by:** `vote_admin`.
+- **Cause:** No admin proposal is open.
+- **Remedy:** Have an active reporter call `propose_admin` first.
 
-- **Raised by:** `set_reporter(reporter, role, name)` while whitelist mode is
-  on, and `unwhitelist_reporter(reporter)`.
-- **Cause:** On `set_reporter`, the address is not already registered and is
-  not on the whitelist. On `unwhitelist_reporter`, the address has no
-  whitelist entry.
-- **Remedy:** On registration, ask a maintainer to call
-  `whitelist_reporter(reporter)` first. On removal, check
-  `is_whitelisted(reporter)` before calling.
+### 22 `AlreadyVoted`
 
-### 6 `InvalidStakeAmount`
+- **Raised by:** `vote_admin`.
+- **Cause:** The voter already voted on the open proposal.
+- **Remedy:** Each reporter may vote once per proposal.
 
-- **Raised by:** `delegate_stake`, `withdraw_delegated_stake`.
-- **Cause:** `amount` is zero or negative, or adding it to the reporter's
-  total stake would overflow `i128`.
-- **Remedy:** Use a positive amount that fits in the reporter's remaining
-  stake headroom.
+### 23 `AdminProposalExists`
 
-### 5 `InsufficientStake`
+- **Raised by:** `propose_admin`.
+- **Cause:** A proposal is already open. Only one admin proposal may be open at
+  a time.
+- **Remedy:** Vote on or resolve the open proposal before proposing another.
 
-- **Raised by:** `withdraw_delegated_stake`.
-- **Cause:** `amount` is more than this delegator locked for this reporter.
-- **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
-  most that amount.
-### 28 `ReporterBanned`
+### 24 `InvalidCandidate`
 
-- **Raised by:** `set_reporter(reporter, role, name)`.
-- **Cause:** `reporter` is on the ban list. A ban is permanent:
-  `ban_reporter` records it and there is no call that removes it.
-- **Remedy:** Nobody can register that address again. Use a different
-  address, and check `is_banned(reporter)` before asking an admin to register
-  one.
+- **Raised by:** `propose_admin`.
+- **Cause:** The candidate is already the current admin.
+- **Remedy:** Propose a different address.
 
 ## LedgerError
 
@@ -241,6 +223,8 @@ when several apply the caller sees the first:
 | `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
 | `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
+| `delist_asset` | auth, `AssetNotListed`, `ReportersNotWithdrawn` |
+| `batch_delist` | auth, `AssetNotListed`, `ReportersNotWithdrawn` |
 | `enable_native_supply` | auth, `AssetNotListed` |
 | `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 

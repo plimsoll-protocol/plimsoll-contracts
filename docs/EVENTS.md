@@ -127,6 +127,33 @@ The reporter must be the one who posted that report. Events retain the
 retracted report's identity and effective date for off-chain history; the next
 qualifying report, if any, becomes eligible for coverage.
 
+### `report_proof_attached`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_proof_attached` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `reporter` | `Address` (account) |
+| data | `proof_hash` | `BytesN<32>` |
+
+Raised by `post_reserve_with_proof` or `set_report_proof` after the Merkle root
+of reserve evidence is stored for that reporter's report.
+
+### `report_challenged`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `report_challenged` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| topic 2 | `tier` | `Tier` (`u32`) |
+| data | `reporter` | `Address` (account) |
+| data | `challenger` | `Address` (account) |
+| data | `challenged_at` | `u64` |
+
+Raised by a third party's `challenge_report` against a stale report. The report
+stops counting until its reporter posts a newer figure or retracts it.
+
 ### `admin_transferred`
 
 | | Name | Type |
@@ -273,6 +300,16 @@ No data map. Raised by `cancel_upgrade`, which clears the pending proposal.
 
 `CCZCBR7MGSW5LGIEUQR5TU5Z7JQWBDEESB3RGPTRPMCBUMOISRPY7GOB` on testnet.
 
+### `max_reporters_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `max_reporters_set` | `Symbol` |
+| data | `max` | `u32` |
+
+Raised by the admin's `set_max_reporters`, which changes the per-asset reporter
+cap enforced by the coverage ledger.
+
 ### `reporter_set`
 
 | | Name | Type |
@@ -395,44 +432,6 @@ Raised by `set_reporter_metadata_hash`. `metadata_hash` is the SHA-256 of the
 document the reporter pins on IPFS; void means the commitment was cleared.
 `revoke` removes the commitment without a separate event; treat
 `reporter_revoked` as clearing it.
-### `whitelist_mode_set`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `whitelist_mode_set` | `Symbol` |
-| data | `enabled` | `bool` |
-
-No address topic. Emitted when the admin turns reporter whitelist mode on or
-off.
-
-### `reporter_whitelisted`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_whitelisted` | `Symbol` |
-| topic 1 | `reporter` | `Address` |
-
-No data map. Emitted when an address is added to the whitelist.
-
-### `reporter_unwhitelisted`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `reporter_unwhitelisted` | `Symbol` |
-| topic 1 | `reporter` | `Address` |
-
-No data map. Emitted when an address is removed from the whitelist.
-
-### `delegation_changed`
-
-| | Name | Type |
-| --- | --- | --- |
-| topic 0 | `delegation_changed` | `Symbol` |
-| topic 1 | `reporter` | `Address` |
-| topic 2 | `delegator` | `Address` |
-| data | `new_amount` | `i128` |
-
-Emitted after one delegator's locked amount for one reporter changes.
 
 ### `reporter_revoked`
 
@@ -528,6 +527,51 @@ Raised after `stake_changed` by `reduce_stake`, and by `revoke` and
 Same layout as the coverage ledger's, above. The two are distinct events on
 distinct contracts, so filter on `contract_id` as well as the topic.
 
+### `admin_proposed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_proposed` | `Symbol` |
+| topic 1 | `proposer` | `Address` (account) |
+| topic 2 | `candidate` | `Address` (account) |
+| data | `created_at_ledger` | `u32` |
+
+Raised by `propose_admin` when an active reporter opens a vote to admit a new
+registry admin.
+
+### `admin_vote_cast`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_vote_cast` | `Symbol` |
+| topic 1 | `voter` | `Address` (account) |
+| topic 2 | `candidate` | `Address` (account) |
+| data | `votes` | `u32` |
+
+Raised by `vote_admin` for every accepted vote, including the one that reaches
+quorum.
+
+### `admin_admitted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_admitted` | `Symbol` |
+| topic 1 | `candidate` | `Address` (account) |
+| data | `votes` | `u32` |
+
+Raised by `vote_admin`, after `admin_vote_cast`, when the candidate reaches
+`admin_vote_quorum` and becomes the registry admin.
+
+### `admin_vote_quorum_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `admin_vote_quorum_set` | `Symbol` |
+| data | `quorum` | `u32` |
+
+Raised by `set_admin_vote_quorum` after storing the new number of votes needed
+to admit a new admin.
+
 ### `upgrade_proposed`, `upgrade_executed`, `upgrade_cancelled`
 
 Same layouts as the coverage ledger's upgrade events, above. The two contracts
@@ -578,33 +622,28 @@ transaction back, and a rolled-back transaction keeps no events, so this is
 the only vault event a keeper can learn a drop from. No testnet example: no
 deposit has been made while coverage was failing.
 
-### `fee_set`
+### `alert_threshold_updated`
 
 | | Name | Type |
 | --- | --- | --- |
-| topic 0 | `fee_set` | `Symbol` |
-| topic 1 | `recipient` | `Address` |
-| data | `fee_bps` | `u32` |
+| topic 0 | `alert_threshold_updated` | `Symbol` |
+| data | `old_threshold_bps` | `u32` |
+| data | `new_threshold_bps` | `u32` |
 
-Raised by the admin-only `set_fee` when the coverage fee changes. `fee_bps` is
-at most `1_000` (10%). A rate of `0` means the vault takes no fee. No testnet
-example yet.
+Raised by `set_alert_threshold` after the vault's approver changes the alert
+threshold. Zero disables alerts.
 
-### `fee_charged`
+### `coverage_alert`
 
 | | Name | Type |
 | --- | --- | --- |
-| topic 0 | `fee_charged` | `Symbol` |
-| topic 1 | `from` | `Address` (depositor) |
-| topic 2 | `recipient` | `Address` |
-| data | `fee` | `i128` |
-| data | `net` | `i128` |
+| topic 0 | `coverage_alert` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` |
+| data | `threshold_bps` | `u32` |
 
-Raised by `deposit` when the fee is positive, after `deposited`. `fee` is the
-part of the deposit sent to `recipient`; `net` is the part credited to the
-depositor's vault balance, so `fee + net` equals the `amount` on the
-`deposited` event for the same transaction. No event is raised when the fee
-rounds down to zero. No testnet example yet.
+Raised by a successful `deposit` when the alert threshold is non-zero and the
+current coverage ratio is below it. `bps` is `0` when the ledger has no figure.
 
 ### `withdrawn`
 

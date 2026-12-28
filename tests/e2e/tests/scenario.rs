@@ -32,6 +32,7 @@ mod ledger {
 // The imported constructor mirrors the vault's seven-argument deployment ABI.
 #[allow(clippy::too_many_arguments)]
 mod vault {
+    #![allow(clippy::too_many_arguments)]
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/covered_vault.wasm");
 }
 

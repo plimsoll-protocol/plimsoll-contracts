@@ -16,6 +16,9 @@ const MAX_NAME_LEN: u32 = 64;
 const MAX_WEBSITE_URI_LEN: u32 = 256;
 const MAX_CONTACT_HASH_LEN: u32 = 64;
 
+const MAX_WEBSITE_URI_LEN: u32 = 256;
+const MAX_CONTACT_HASH_LEN: u32 = 64;
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -31,6 +34,16 @@ enum DataKey {
     PendingUpgrade,
     PendingAdminAction(u64),
     AdminActionSeq,
+}
+
+/// An open governance vote to admit `candidate` as a registry admin.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposal {
+    pub proposer: Address,
+    pub candidate: Address,
+    pub votes: Vec<Address>,
+    pub created_at_ledger: u32,
 }
 
 #[contracterror]
@@ -74,13 +87,6 @@ pub struct ReporterMetadataHashSet {
     #[topic]
     pub reporter: Address,
     pub metadata_hash: Option<BytesN<32>>,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterBanned {
-    #[topic]
-    pub reporter: Address,
 }
 
 #[contractevent]
@@ -188,75 +194,65 @@ pub struct AdminActionCancelled {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterEndorsed {
+pub struct AdminProposed {
     #[topic]
-    pub applicant: Address,
+    pub proposer: Address,
     #[topic]
-    pub endorser: Address,
-    pub endorsement_count: u32,
+    pub candidate: Address,
+    pub created_at_ledger: u32,
 }
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InactivityPolicySet {
-    pub threshold_secs: u64,
-    pub warning_secs: u64,
+pub struct AdminVoteCast {
+    #[topic]
+    pub voter: Address,
+    #[topic]
+    pub candidate: Address,
+    pub votes: u32,
 }
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EndorsementWithdrawn {
+pub struct AdminAdmitted {
     #[topic]
-    pub applicant: Address,
-    #[topic]
-    pub endorser: Address,
-    pub endorsement_count: u32,
+    pub candidate: Address,
+    pub votes: u32,
 }
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterInactivityWarning {
-    #[topic]
-    pub reporter: Address,
-    pub last_active_at: u64,
-    pub suspend_at: u64,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterInactivitySuspended {
-    #[topic]
-    pub reporter: Address,
-    pub last_active_at: u64,
-    pub suspended_at: u64,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EndorsementThresholdSet {
-    #[topic]
-    pub threshold: u32,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterActivityRecorded {
-    #[topic]
-    pub reporter: Address,
-    pub last_active_at: u64,
-}
-
-#[contracttype]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[repr(u32)]
-pub enum InactivityStatus {
-    Active = 0,
-    Warning = 1,
-    Suspended = 2,
+pub struct AdminVoteQuorumSet {
+    pub quorum: u32,
 }
 
 #[contract]
 pub struct ReporterRegistry;
+
+fn admin_vote_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::AdminVoteQuorum)
+        .unwrap_or(1)
+}
+
+fn reporter_is_active(env: &Env, reporter: &Address) -> bool {
+    if !env
+        .storage()
+        .persistent()
+        .has(&DataKey::Reporter(reporter.clone()))
+    {
+        return false;
+    }
+    if let Some(expires_at) = env
+        .storage()
+        .persistent()
+        .get::<_, u64>(&DataKey::Expiry(reporter.clone()))
+    {
+        return env.ledger().timestamp() < expires_at;
+    }
+    true
+}
 
 fn admin(env: &Env) -> Address {
     env.storage()

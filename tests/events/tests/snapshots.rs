@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{AggregationStrategy, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -335,27 +335,17 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.env.ledger().set_timestamp(T0 + 60);
-    f.ledger.post_reserve_delta(
-        &f.issuer,
+    f.ledger
+        .set_report_proof(&f.auditor, &f.sac, &BytesN::from_array(&f.env, &[5; 32]));
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.env.ledger().set_timestamp(T0 + CHALLENGE_WINDOW_SECS + 1);
+    f.ledger.challenge_report(
+        &Address::generate(&f.env),
         &f.sac,
-        &(10 * UNIT),
-        &(T0 + 60),
-        &BytesN::from_array(&f.env, &[5; 32]),
-        &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+        &Tier::AuditorSigned,
+        &f.auditor,
     );
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger.set_supply_feed(
-        &f.sac,
-        &soroban_sdk::String::from_str(&f.env, "horizon:USD:GABC"),
-    );
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger.clear_supply_feed(&f.sac);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger.set_report_rate_limit(&60);
     events.extend(take(&f.env, &f.ledger_id));
 
     // The registry address stands in as the token: enabling does not call it,
@@ -371,6 +361,16 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
 
     let next_admin = Address::generate(&f.env);
     f.ledger.transfer_admin(&next_admin);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    // Every counting reporter retracts first, then the admin delists the asset.
+    f.ledger.retract_reserve(&f.issuer, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.transcriber, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.delist_asset(&f.sac);
     events.extend(take(&f.env, &f.ledger_id));
 
     let wasm_hash = f
@@ -398,10 +398,8 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         "asset_listed",
         "supply_posted",
         "reserve_posted",
-        "reserve_delta_posted",
-        "supply_feed_set",
-        "supply_feed_cleared",
-        "report_rate_limit_set",
+        "report_proof_attached",
+        "report_challenged",
         "native_supply_enabled",
         "paused",
         "unpaused",

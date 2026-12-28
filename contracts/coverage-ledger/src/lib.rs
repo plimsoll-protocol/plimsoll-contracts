@@ -2,6 +2,8 @@
 //! for Stellar-issued assets, and answers "is this asset covered?" for any
 //! contract that asks.
 #![no_std]
+// Reserve posts take the asset, figure, evidence and optional Merkle root.
+#![allow(clippy::too_many_arguments)]
 
 mod pagination;
 
@@ -262,6 +264,7 @@ pub struct UpgradeCancelled {
     pub wasm_hash: BytesN<32>,
 }
 
+/// A Merkle root of reserve evidence was attached to a reporter's report.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetAliased {
@@ -273,6 +276,34 @@ pub struct AssetAliased {
 
 #[contract]
 pub struct CoverageLedger;
+
+fn list_one(env: &Env, sac: Address) -> AssetRecord {
+    if sac.executable() != Some(Executable::StellarAsset) {
+        panic_with_error!(env, LedgerError::NotAStellarAsset);
+    }
+    let key = DataKey::Asset(sac.clone());
+    if env.storage().persistent().has(&key) {
+        panic_with_error!(env, LedgerError::AlreadyListed);
+    }
+    let name = token::TokenClient::new(env, &sac).name();
+    let (code, issuer) = match parse_sac_name(env, &name) {
+        Some(parts) => parts,
+        None => panic_with_error!(env, LedgerError::NotAStellarAsset),
+    };
+    let record = AssetRecord {
+        sac: sac.clone(),
+        code: code.clone(),
+        issuer: issuer.clone(),
+        listed_at: env.ledger().timestamp(),
+    };
+    write_persistent(env, &key, &record);
+    let mut index = assets(env);
+    index.push_back(sac.clone());
+    write_persistent(env, &DataKey::Assets, &index);
+    bump_instance(env);
+    AssetListed { sac, code, issuer }.publish(env);
+    record
+}
 
 fn admin(env: &Env) -> Address {
     env.storage()
@@ -595,11 +626,7 @@ fn counts(env: &Env, registry: &RegistryClient, sac: &Address, report: &ReserveR
 /// A bitmask tracks rejected positions; `candidates` is never mutated.
 /// We have at most 3 tiers × (1 legacy + MAX_REPORTERS_PER_TIER) = 15
 /// entries, so a u32 bitmask is always sufficient.
-fn pick_counting(
-    env: &Env,
-    sac: &Address,
-    candidates: Vec<ReserveReport>,
-) -> Option<ReserveReport> {
+fn pick_counting(env: &Env, candidates: Vec<ReserveReport>) -> Option<ReserveReport> {
     let registry = RegistryClient::new(env, &registry(env));
     let n = candidates.len();
     let mut skip: u32 = 0;
@@ -635,7 +662,7 @@ fn pick_counting(
 
 /// The freshest counting report at `tier`.
 fn freshest_at(env: &Env, sac: &Address, tier: Tier) -> Option<ReserveReport> {
-    pick_counting(env, sac, reports_at(env, sac, tier))
+    pick_counting(env, reports_at(env, sac, tier))
 }
 
 fn best_report(env: &Env, sac: &Address, min_tier: Tier) -> Option<ReserveReport> {
@@ -788,48 +815,21 @@ impl CoverageLedger {
         doc_hash: BytesN<32>,
         doc_uri: String,
     ) -> Tier {
-        reporter.require_auth();
-        post_reserve_inner(&env, reporter, sac, amount, as_of, doc_hash, doc_uri)
+        post_reserve_inner(env, reporter, sac, amount, as_of, doc_hash, doc_uri, None)
     }
 
-    /// Restate the reporter's reserve figure for `sac` by a signed change
-    /// since their last report, instead of resubmitting the whole figure.
-    /// The resulting amount goes through exactly the `post_reserve` checks
-    /// (tier, plausibility, staleness, caps, document) and is stored as a
-    /// full report, so readers cannot tell how it was submitted.
-    ///
-    /// The previous figure is the reporter's own latest report at the tier
-    /// they speak at now; a reporter whose role changed has no previous
-    /// figure at the new tier and must post a full figure first.
-    ///
-    /// # Arguments
-    /// * `reporter` - must authorise this call; determines the report's tier
-    /// * `sac` - the listed asset
-    /// * `delta` - signed change in the asset's smallest unit; must be
-    ///   non-zero and must not take the figure below zero
-    /// * `as_of` - as in `post_reserve`
-    /// * `doc_hash` / `doc_uri` - as in `post_reserve`; the document attests
-    ///   the resulting figure, not just the change
-    ///
-    /// # Errors
-    /// * [`LedgerError::NoPreviousReport`] when the reporter has no stored
-    ///   figure for `sac` at their current tier to apply the delta to
-    /// * [`LedgerError::InvalidAmount`] when `delta` is zero, or the result
-    ///   would be negative or overflow
-    /// * every error `post_reserve` can raise for the resulting figure
-    ///
-    /// # Events
-    /// * [`ReservePosted`] with the resulting figure, then
-    ///   [`ReserveDeltaPosted`] with the submitted change
-    #[allow(clippy::too_many_arguments)]
-    pub fn post_reserve_delta(
+    /// Record a reserve figure and attach a Merkle root of the reserve
+    /// evidence. The Merkle root is stored beside the report and published in
+    /// `report_proof_attached`.
+    pub fn post_reserve_with_proof(
         env: Env,
         reporter: Address,
         sac: Address,
-        delta: i128,
+        amount: i128,
         as_of: u64,
         doc_hash: BytesN<32>,
         doc_uri: String,
+        proof_hash: BytesN<32>,
     ) -> Tier {
         reporter.require_auth();
         require_not_paused(&env);
@@ -983,6 +983,10 @@ impl CoverageLedger {
         notify_coverage_hook(&env, &sac);
     }
 
+    /// Return the asset record for `sac`, or `None` if not listed.
+    ///
+    /// # Arguments
+    /// * `sac` - the asset to look up
     pub fn get_asset(env: Env, sac: Address) -> Option<AssetRecord> {
         read_persistent(&env, &DataKey::Asset(sac))
     }
@@ -1009,8 +1013,41 @@ impl CoverageLedger {
         AssetAliased { old, new }.publish(&env);
     }
 
-    /// The registered successor of `asset`, if one exists. Only the next hop;
-    /// use [`Self::canonical_asset`] to follow the whole chain.
+    /// Retire `old` and point it at `replacement` on-chain. Admin-gated.
+    /// Both assets must be listed, and `old` may be retired only once.
+    pub fn retire_asset(env: Env, old: Address, replacement: Address) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &old);
+        ensure_listed(&env, &replacement);
+        if old == replacement {
+            panic_with_error!(&env, LedgerError::SelfAlias);
+        }
+        if read_persistent::<Address>(&env, &DataKey::Alias(old.clone())).is_some() {
+            panic_with_error!(&env, LedgerError::AlreadyRetired);
+        }
+        let retired_at = env.ledger().timestamp();
+        write_persistent(&env, &DataKey::Alias(old.clone()), &replacement);
+        write_persistent(&env, &DataKey::RetiredAt(old.clone()), &retired_at);
+        bump_instance(&env);
+        AssetRetired { old, replacement }.publish(&env);
+    }
+
+    /// The replacement a retired asset points to, if any.
+    pub fn successor_of(env: Env, asset: Address) -> Option<Address> {
+        read_persistent(&env, &DataKey::Alias(asset))
+    }
+
+    /// Whether `asset` has been retired with `retire_asset`.
+    pub fn is_retired(env: Env, asset: Address) -> bool {
+        read_persistent::<u64>(&env, &DataKey::RetiredAt(asset)).is_some()
+    }
+
+    /// The ledger timestamp at which `asset` was retired, if it was.
+    pub fn retired_at(env: Env, asset: Address) -> Option<u64> {
+        read_persistent(&env, &DataKey::RetiredAt(asset))
+    }
+
+    /// The registered successor of `asset`, if one exists.
     pub fn get_alias(env: Env, asset: Address) -> Option<Address> {
         read_persistent(&env, &DataKey::Alias(asset))
     }
@@ -1027,7 +1064,7 @@ impl CoverageLedger {
         let mut out = Vec::new(&env);
         for tier in Tier::ALL_DESC {
             for report in reports_at(&env, &sac, tier).iter() {
-                if counts(&env, &registry, &sac, &report) {
+                if counts(&registry, &report) {
                     out.push_back(report);
                 }
             }
@@ -1141,10 +1178,7 @@ impl CoverageLedger {
     /// If `sac` has a registered alias its successor is used transparently
     /// (at most one hop). See `alias_asset` and `get_alias`.
     ///
-    /// Performance note: the supply snapshot is loaded first. When it is
-    /// absent or already older than `max_age` the function returns false
-    /// immediately, before reading any reserve reports. This is the common
-    /// early-exit path: a stale supply avoids all subsequent storage reads.
+    /// Raises `Paused` instead of answering while the ledger is paused.
     pub fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool {
         match Self::coverage_status(env.clone(), sac, min_bps, max_age, min_tier) {
             CoverageStatus::Paused => panic_with_error!(&env, LedgerError::Paused),
