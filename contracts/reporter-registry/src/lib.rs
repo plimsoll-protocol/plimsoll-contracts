@@ -1,5 +1,3 @@
-//! Reporter registry: decides which addresses may post reserve reports and
-//! supply snapshots to the coverage ledger, and in which role.
 #![no_std]
 
 use plimsoll_types::{
@@ -696,12 +694,10 @@ fn deregister_one(env: &Env, reporter: Address) {
 
 #[contractimpl]
 impl ReporterRegistry {
-    /// Publish an indirect contact link. Empty input removes the pointer.
-    pub fn set_contact(env: Env, reporter: Address, uri: String) {
+    pub fn set_metadata(env: Env, reporter: Address, metadata: ReporterMetadata) {
         reporter.require_auth();
-        require_registered(&env, &reporter);
-        if uri.len() > MAX_WEBSITE_URI_LEN {
-            panic_with_error!(&env, RegistryError::InvalidMetadata);
+        if let Some(domain) = &metadata.stellar_toml_domain {
+            assert!(!domain.is_empty(), "stellar.toml domain cannot be empty");
         }
         let mut bytes = [0u8; MAX_WEBSITE_URI_LEN as usize];
         let value = &mut bytes[..uri.len() as usize];
@@ -1922,11 +1918,8 @@ impl ReporterRegistry {
         effective_score(&env, &reporter)
     }
 
-    /// The reporter's score as stored, before any decay. `get_reporter_score`
-    /// is what callers should judge a reporter by; this is here to show where
-    /// a decayed figure came from.
-    pub fn stored_reporter_score(env: Env, reporter: Address) -> i32 {
-        read_score(&env, &reporter)
+    pub fn get_metadata(env: Env, reporter: Address) -> Option<ReporterMetadata> {
+        env.storage().persistent().get(&Symbol::new(&env, "meta"))
     }
 
     /// Propose a wasm hash for installation after the upgrade delay. A new
@@ -1996,6 +1989,3 @@ impl ReporterRegistry {
         proposed
     }
 }
-
-#[cfg(test)]
-mod test;

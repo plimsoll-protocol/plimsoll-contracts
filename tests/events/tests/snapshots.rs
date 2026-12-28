@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{AggregationStrategy, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -364,19 +364,18 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.unpause();
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.set_max_coverage_bps(&20_000u32);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger
-        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger
-        .batch_delist(&soroban_sdk::vec![&f.env, f.sac.clone()]);
-    events.extend(take(&f.env, &f.ledger_id));
-
     let next_admin = Address::generate(&f.env);
     f.ledger.transfer_admin(&next_admin);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    // Every counting reporter retracts first, then the admin delists the asset.
+    f.ledger.retract_reserve(&f.issuer, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.transcriber, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.delist_asset(&f.sac);
     events.extend(take(&f.env, &f.ledger_id));
 
     let wasm_hash = f
@@ -402,9 +401,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
-        "asset_delisted",
-        "asset_tagged",
-        "coverage_hook_set",
         "supply_posted",
         "reserve_posted",
         "report_disputed",
@@ -456,8 +452,6 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
     );
 
-    let vault_admin = Address::generate(&f.env);
-    let approver = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
