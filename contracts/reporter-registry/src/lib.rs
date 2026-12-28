@@ -46,7 +46,10 @@ pub(crate) enum DataKey {
     Expiry(Address),
     ReporterDisplayName(Address),
     Metadata(Address),
+    /// SHA-256 of the metadata document a reporter pins on IPFS.
+    MetadataHash(Address),
     Stake(Address),
+    PendingReporter(Address),
     PendingUpgrade,
     AccessRole(Address),
     MaxReporters,
@@ -182,9 +185,34 @@ pub struct ReporterMetadataUpdated {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterMetadataHashSet {
+    #[topic]
+    pub reporter: Address,
+    pub metadata_hash: Option<BytesN<32>>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterBanned {
+    #[topic]
+    pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterRevoked {
     #[topic]
     pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterIdentityTransferred {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub stake: i128,
 }
 
 #[contractevent]
@@ -202,6 +230,24 @@ pub struct StakeChanged {
     pub reporter: Address,
     pub old_stake: i128,
     pub new_stake: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptMinted {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptBurned {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
 }
 
 #[contractevent]
@@ -241,11 +287,23 @@ pub struct LedgerSet {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScoreDecayUpdated {
+    pub decay_ledgers: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReputationChanged {
     #[topic]
     pub reporter: Address,
     pub old_score: i32,
     pub new_score: i32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScoreDecayUpdated {
+    pub decay_ledgers: u32,
 }
 
 #[contractevent]
@@ -306,6 +364,75 @@ pub struct ReportRejected {
     #[topic]
     pub report_id: BytesN<32>,
     pub dispute_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterEndorsed {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InactivityPolicySet {
+    pub threshold_secs: u64,
+    pub warning_secs: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementWithdrawn {
+    #[topic]
+    pub applicant: Address,
+    #[topic]
+    pub endorser: Address,
+    pub endorsement_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivityWarning {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspend_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterInactivitySuspended {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+    pub suspended_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndorsementThresholdSet {
+    #[topic]
+    pub threshold: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterActivityRecorded {
+    #[topic]
+    pub reporter: Address,
+    pub last_active_at: u64,
+}
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum InactivityStatus {
+    Active = 0,
+    Warning = 1,
+    Suspended = 2,
 }
 
 #[contract]
@@ -442,6 +569,113 @@ fn read_stake(env: &Env, reporter: &Address) -> i128 {
     read_persistent::<i128>(env, &DataKey::Stake(reporter.clone())).unwrap_or(0)
 }
 
+/// The ledger at which this reporter last had a report accepted.
+fn read_last_report_ledger(env: &Env, reporter: &Address) -> Option<u32> {
+    let key = DataKey::LastReportLedger(reporter.clone());
+    let ledger = env.storage().persistent().get::<_, u32>(&key);
+    if ledger.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    ledger
+}
+
+/// How many ledgers of inactivity cost one point. Zero disables decay.
+fn configured_score_decay(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ScoreDecayLedgers)
+        .unwrap_or(DEFAULT_SCORE_DECAY_LEDGERS)
+}
+
+/// The stored score less one point for every whole decay window that has
+/// passed since the reporter's last accepted report. Computed on read rather
+/// than written, so no job has to sweep the registry and a reporter who comes
+/// back is charged only for the time they were away.
+///
+/// A reporter with a score but no recorded report predates the decay feature;
+/// there is no instant to measure from, so their score stands until their next
+/// accepted report sets one.
+fn effective_score(env: &Env, reporter: &Address) -> i32 {
+    let score = read_score(env, reporter);
+    let window = configured_score_decay(env);
+    if window == 0 {
+        return score;
+    }
+    let Some(last) = read_last_report_ledger(env, reporter) else {
+        return score;
+    };
+    let now = env.ledger().sequence();
+    if now <= last {
+        return score;
+    }
+    let periods = i32::try_from((now - last) / window).unwrap_or(i32::MAX);
+    score.saturating_sub(periods)
+}
+
+fn read_receipt(env: &Env, reporter: &Address) -> i128 {
+    let key = DataKey::Receipt(reporter.clone());
+    let balance = env.storage().persistent().get::<_, i128>(&key);
+    if balance.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    balance.unwrap_or(0)
+}
+
+fn read_receipt_supply(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReceiptSupply)
+        .unwrap_or(0)
+}
+
+/// Mint or burn whatever brings `reporter`'s receipts level with `stake`.
+///
+/// Settling to the stake, rather than applying the caller's delta, means a
+/// receipt can never be minted or burned twice for the same stake, and that
+/// stake recorded before receipts existed is picked up by the next change.
+fn settle_receipt(env: &Env, reporter: &Address, stake: i128) {
+    let balance = read_receipt(env, reporter);
+    if stake == balance {
+        return;
+    }
+    let supply = (read_receipt_supply(env) - balance)
+        .checked_add(stake)
+        .unwrap_or_else(|| panic_with_error!(env, RegistryError::InvalidStakeAmount));
+    let key = DataKey::Receipt(reporter.clone());
+    if stake == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &stake);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    env.storage()
+        .instance()
+        .set(&DataKey::ReceiptSupply, &supply);
+    if stake > balance {
+        ReceiptMinted {
+            reporter: reporter.clone(),
+            amount: stake - balance,
+            balance: stake,
+        }
+        .publish(env);
+    } else {
+        ReceiptBurned {
+            reporter: reporter.clone(),
+            amount: balance - stake,
+            balance: stake,
+        }
+        .publish(env);
+    }
+}
+
+/// Store a reporter's tracked stake and settle their receipts to it. Every
+/// stake change goes through here, so the two cannot drift.
 fn write_stake(env: &Env, reporter: &Address, old_stake: i128, new_stake: i128) {
     let key = DataKey::Stake(reporter.clone());
     if new_stake == 0 {
@@ -452,13 +686,34 @@ fn write_stake(env: &Env, reporter: &Address, old_stake: i128, new_stake: i128) 
             .persistent()
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
-    bump_instance(env);
-    StakeChanged {
-        reporter: reporter.clone(),
-        old_stake,
-        new_stake,
+    last
+}
+
+fn write_last_post(env: &Env, reporter: &Address, ledger: u32) {
+    let key = DataKey::LastPost(reporter.clone());
+    env.storage().persistent().set(&key, &ledger);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+}
+
+fn configured_score_decay(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ScoreDecayLedgers)
+        .unwrap_or(DEFAULT_SCORE_DECAY_LEDGERS)
+}
+
+/// The stored score minus one point for every full decay window elapsed since
+/// the reporter's last accepted post.
+fn effective_score(env: &Env, reporter: &Address) -> i32 {
+    let score = read_score(env, reporter);
+    let window = configured_score_decay(env);
+    if window == 0 {
+        return score;
     }
     .publish(env);
+    settle_receipt(env, reporter, new_stake);
 }
 
 pub(crate) fn read_score(env: &Env, reporter: &Address) -> i32 {
@@ -497,6 +752,21 @@ fn remove_from_category(env: &Env, tag: &Symbol, reporter: &Address) {
 /// Add a reporter, or change an existing reporter's role and name.
 fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
     let key = DataKey::Reporter(reporter.clone());
+    // Whitelist mode gates new registrations only: an existing reporter's
+    // role or name can still be corrected. Gating here rather than in
+    // `set_reporter` keeps `batch_register` from registering past the
+    // whitelist, since both write through this function.
+    if !env.storage().persistent().has(&key)
+        && whitelist_mode_enabled(env)
+        && !is_whitelisted_inner(env, reporter)
+    {
+        panic_with_error!(env, RegistryError::NotWhitelisted);
+    }
+    // A ban outranks the whitelist and applies to an existing entry too: a
+    // banned address must not keep a registration by being updated.
+    if banned(env, reporter) {
+        panic_with_error!(env, RegistryError::ReporterBanned);
+    }
     let added_at = env
         .storage()
         .persistent()
@@ -615,6 +885,7 @@ impl ReporterRegistry {
         admin(&env).require_auth();
         check(&env, validate_name(&name));
         write_reporter(&env, &reporter, role, &name);
+        index_add(&env, &reporter);
         bump_instance(&env);
     }
 
@@ -628,6 +899,7 @@ impl ReporterRegistry {
         }
         for entry in reporters.iter() {
             write_reporter(&env, &entry.reporter, entry.role, &entry.name);
+            index_add(&env, &entry.reporter);
         }
         bump_instance(&env);
     }
@@ -676,8 +948,18 @@ impl ReporterRegistry {
         if env.ledger().sequence() > pending.expires_at_ledger {
             panic_with_error!(&env, RegistryError::RegistrationExpired);
         }
+        let threshold = endorsement_threshold_value(&env);
+        if threshold > 0 && Self::endorsement_count(env.clone(), reporter.clone()) < threshold {
+            panic_with_error!(&env, RegistryError::InsufficientEndorsements);
+        }
         env.storage().persistent().remove(&pending_key);
         let key = DataKey::Reporter(reporter.clone());
+        if !env.storage().persistent().has(&key)
+            && whitelist_mode_enabled(&env)
+            && !is_whitelisted_inner(&env, &reporter)
+        {
+            panic_with_error!(&env, RegistryError::NotWhitelisted);
+        }
         let added_at = env
             .storage()
             .persistent()
@@ -891,6 +1173,14 @@ impl ReporterRegistry {
         ProbationPeriodSet { period_secs }.publish(&env);
     }
 
+    /// Transfer admin rights to `new_admin`. Requires both current and new
+    /// admin to authorise.
+    ///
+    /// # Arguments
+    /// * `new_admin` - the address that will become administrator
+    ///
+    /// # Events
+    /// * [`AdminTransferred`] on success
     pub fn transfer_admin(env: Env, new_admin: Address) {
         admin(&env).require_auth();
         new_admin.require_auth();

@@ -91,58 +91,42 @@ entries today: every code below is covered.
 | ---: | --- | --- | --- |
 | 1 | [`ReporterNotFound`](#1-reporternotfound) | [`NotAStellarAsset`](#1-notastellarasset) | [`InvalidAmount`](#1-invalidamount) |
 | 2 | [`InvalidName`](#2-invalidname) | [`AlreadyListed`](#2-alreadylisted) | [`NotCovered`](#2-notcovered) |
-| 3 | | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | | | [`InvalidThreshold`](#4-invalidthreshold) |
-| 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | |
-| 5 | [`InsufficientStake`](#5-insufficientstake) | [`NotReporter`](#5-notreporter) | |
-| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`ReporterAlreadyRegistered`](#7-reporteralreadyregistered) | [`FutureLedger`](#7-futureledger) | |
-
-| 3 | `UpgradeNotProposed` | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`NoPendingAdmin`](#4-nopendingadmin) |
-| 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | |
-| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`InvalidMaxReporters`](#8-invalidmaxreporters) | [`StaleLedger`](#8-staleledger) | |
-| 9 | [`EmptyBatch`](#9-emptybatch) | [`FutureTimestamp`](#9-futuretimestamp) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
-| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidDelay`](#4-invaliddelay) |
-| 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | [`NoPendingWithdrawal`](#5-nopendingwithdrawal) |
-| 6 | | [`InvalidAmount`](#6-invalidamount) | [`WithdrawalDelayNotElapsed`](#6-withdrawaldelaynotelapsed) |
-| 7 | | [`FutureLedger`](#7-futureledger) | |
-| 8 | | [`StaleLedger`](#8-staleledger) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
-| 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
-| 10 | | [`StaleReport`](#10-stalereport) | |
-| 11 | | [`InvalidUri`](#11-invaliduri) | |
-| 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
-| 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
-| 16 | | [`InsufficientStake`](#16-insufficientstake) | |
-
-| 14 | | [`UpgradeNotProposed`](#14-upgradenotproposed) | |
-| 15 | | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | |
-| 16 | | [`SelfAlias`](#16-selfalias) | |
-| 17 | | [`Paused`](#17-paused) | |
-| 18 | | [`LedgerTooOld`](#18-ledgertooold) | |
-| 19 | | [`NoReportToRetract`](#19-noreporttoretract) | |
-| 20 | | [`TooManyReportersPerAsset`](#20-toomanyreportersperasset) | |
-| 20 | | [`UriTooShort`](#20-uritoshort) | |
+| 3 | [`UpgradeNotProposed`](#3-upgradenotproposed) | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
+| 4 | [`UpgradeDelayNotElapsed`](#4-upgradedelaynotelapsed) | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidThreshold`](#4-invalidthreshold) |
+| 5 | [`InsufficientStake`](#5-insufficientstake) | [`NotReporter`](#5-notreporter) | [`NoPendingAdmin`](#5-nopendingadmin) |
+| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | [`InvalidDelay`](#6-invaliddelay) |
+| 7 | [`InvalidMetadata`](#7-invalidmetadata) | [`FutureLedger`](#7-futureledger) | [`NoPendingWithdrawal`](#7-nopendingwithdrawal) |
+| 8 | [`InvalidMaxReporters`](#8-invalidmaxreporters) | [`StaleLedger`](#8-staleledger) | [`WithdrawalDelayNotElapsed`](#8-withdrawaldelaynotelapsed) |
+| 9 | [`EmptyBatch`](#9-emptybatch) | [`FutureTimestamp`](#9-futuretimestamp) | [`ReserveAssetNotApproved`](#9-reserveassetnotapproved) |
+| 10 | [`InvalidQuorum`](#10-invalidquorum) | [`StaleReport`](#10-stalereport) | [`InvalidCoverageFloor`](#10-invalidcoveragefloor) |
+| 11 | [`DuplicateDispute`](#11-duplicatedispute) | [`InvalidUri`](#11-invaliduri) | [`InvalidLockDuration`](#11-invalidlockduration) |
+| 12 | [`DisputeAlreadyRejected`](#12-disputealreadyrejected) | [`ImplausibleAmount`](#12-implausibleamount) | [`StakeLocked`](#12-stakelocked) |
+| 13 | [`HoldingPeriodElapsed`](#13-holdingperiodelapsed) | [`TooManyReporters`](#13-toomanyreporters) | [`NotLocked`](#13-notlocked) |
+| 14 | [`InvalidConfirmWindow`](#14-invalidconfirmwindow) | [`UpgradeNotProposed`](#14-upgradenotproposed) | [`InvalidFee`](#14-invalidfee) |
+| 15 | [`PendingRegistrationNotFound`](#15-pendingregistrationnotfound) | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | [`Paused`](#15-paused) |
+| 16 | [`RegistrationExpired`](#16-registrationexpired) | [`NotAWatcher`](#16-notawatcher) |  |
+| 17 | [`TooManyTags`](#17-toomanytags) | [`AlreadyDisputed`](#17-alreadydisputed) |  |
+| 18 | [`UntrustedLedger`](#18-untrustedledger) | [`DisputeNotFound`](#18-disputenotfound) |  |
+| 19 | [`TransferToAlreadyRegisteredReporter`](#19-transfertoalreadyregisteredreporter) | [`SelfAlias`](#19-selfalias) |  |
+| 20 | [`SelfTransfer`](#20-selftransfer) | [`Paused`](#20-paused) |  |
+| 21 | [`AlreadyEndorsed`](#21-alreadyendorsed) | [`InsufficientStake`](#21-insufficientstake) |  |
+| 22 | [`EndorsementNotFound`](#22-endorsementnotfound) | [`LedgerTooOld`](#22-ledgertooold) |  |
+| 23 | [`TooManyEndorsements`](#23-toomanyendorsements) | [`NoReportToRetract`](#23-noreporttoretract) |  |
+| 24 | [`InsufficientEndorsements`](#24-insufficientendorsements) | [`TooManyReportersPerAsset`](#24-toomanyreportersperasset) |  |
+| 25 | [`SelfEndorsement`](#25-selfendorsement) | [`UriTooShort`](#25-uritooshort) |  |
+| 26 | [`InvalidInactivityPolicy`](#26-invalidinactivitypolicy) | [`InvalidHash`](#26-invalidhash) |  |
+| 27 | [`NotWhitelisted`](#27-notwhitelisted) | [`AliasCycle`](#27-aliascycle) |  |
+| 28 | [`ReporterBanned`](#28-reporterbanned) | [`AliasMaxDepthExceeded`](#28-aliasmaxdepthexceeded) |  |
+| 29 |  | [`NoPreviousReport`](#29-nopreviousreport) |  |
+| 30 |  | [`InvalidFeedKey`](#30-invalidfeedkey) |  |
+| 31 |  | [`RateLimited`](#31-ratelimited) |  |
+| 32 |  | [`EmptyBatch`](#32-emptybatch) |  |
 
 ## RegistryError
 
-Raised by `reporter-registry`. These errors can be returned by admin
-configuration or reporter self-registration.
-
-Raised by `reporter-registry`. The role and upgrade errors are admin-only, so
-they reach maintainers rather than end users; `InvalidMetadata` is raised to a
-registered reporter updating their own entry.
-Raised by `reporter-registry`. The role, upgrade, stake, cap and batch errors
-are admin-only, so they reach maintainers rather than end users;
-`InvalidMetadata` is raised to a registered reporter updating their own entry.
+Raised by `reporter-registry`. Writes are admin-only or require the reporter's
+own auth, so these errors reach maintainers or the caller rather than end
+users.
 
 ### 1 `ReporterNotFound`
 
@@ -155,10 +139,9 @@ are admin-only, so they reach maintainers rather than end users;
 
 ### 2 `InvalidName`
 
-- **Raised by:** `set_reporter(reporter, role, name)` and
-  `register_reporter(reporter, name)`.
 - **Raised by:** `set_reporter(reporter, role, name)`,
-  `batch_register(reporters)`.
+  `batch_register(reporters)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
 - **Cause:** `name` is empty or longer than 64 bytes. The limit is in UTF-8
   bytes, not characters, so a 30-character name in a non-Latin script can
   exceed it.
@@ -208,7 +191,7 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Continue using the existing role, or ask the registry admin to
   change it with `set_reporter`.
 
-### 5 `InvalidMetadata`
+### 7 `InvalidMetadata`
 
 - **Raised by:** `update_reporter_metadata(reporter, name, website_uri,
   contact_hash)`.
@@ -218,19 +201,19 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Shorten the URL or omit those fields. The `name` field is a
   `Symbol` and is already limited to 32 bytes by the host.
 
-### 6 `InvalidConfirmWindow`
+### 14 `InvalidConfirmWindow`
 
 - **Raised by:** `register_reporter(reporter, role, name, confirm_window_ledgers)`.
 - **Cause:** `confirm_window_ledgers` is `0`.
 - **Remedy:** Pass a positive confirmation window in ledgers.
 
-### 7 `PendingRegistrationNotFound`
+### 15 `PendingRegistrationNotFound`
 
 - **Raised by:** `confirm_registration(reporter)`.
 - **Cause:** No pending registration exists for `reporter`.
 - **Remedy:** Have the admin call `register_reporter` first.
 
-### 8 `RegistrationExpired`
+### 16 `RegistrationExpired`
 
 - **Raised by:** `confirm_registration(reporter)`.
 - **Cause:** The current ledger sequence is past `expires_at_ledger`.
@@ -238,16 +221,21 @@ are admin-only, so they reach maintainers rather than end users;
   re-register the reporter.
 ### 6 `InvalidStakeAmount`
 
-- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`.
+- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`,
+  `set_stake_requirement(stake_asset, min_stake_stroops)`.
 - **Cause:** `amount` is zero or negative, or adding `amount` to the existing
-  stake would overflow `i128`.
+  stake, or to the total receipt supply, would overflow `i128`; or the configured minimum is negative.
 - **Remedy:** Pass a strictly positive `amount` within `i128` bounds.
 
-### 7 `InsufficientStake`
+### 5 `InsufficientStake`
 
-- **Raised by:** `reduce_stake(reporter, amount)`.
-- **Cause:** `amount` exceeds the reporter's currently tracked stake (`stake_of`).
-- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount.
+- **Raised by:** `reduce_stake(reporter, amount)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `amount` exceeds the reporter's currently tracked stake
+  (`stake_of`); or the proposed reporter's balance of the configured native
+  XLM SAC is below `min_stake_stroops`.
+- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount; or
+  fund the reporter with the required XLM balance, then retry.
 
 ### 8 `InvalidMaxReporters`
 
@@ -266,6 +254,86 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
+### 21 `AlreadyEndorsed`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser has already endorsed this pending applicant.
+- **Remedy:** Read `endorsements_of(applicant)`; no second endorsement is
+  needed. Withdraw the existing one with `withdraw_endorsement` first if you
+  want to change your vote.
+
+### 22 `EndorsementNotFound`
+
+- **Raised by:** `reporter-registry.withdraw_endorsement`.
+- **Cause:** The caller has no stored endorsement for that applicant.
+- **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
+  endorsement you gave.
+
+### 23 `TooManyEndorsements`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The applicant already has the maximum of 16 valid endorsements.
+- **Remedy:** No more endorsements are needed. Ask an existing endorser to
+  withdraw one before adding another.
+
+### 24 `InsufficientEndorsements`
+
+- **Raised by:** `reporter-registry.confirm_registration`.
+- **Cause:** The endorsement threshold is greater than zero and the applicant
+  has fewer valid endorsements than the threshold.
+- **Remedy:** Wait for enough registered reporters to call `endorse`, then
+  confirm again before the registration window expires.
+
+### 25 `SelfEndorsement`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser and applicant are the same address.
+- **Remedy:** Have a different registered reporter endorse the applicant.
+
+### 26 `InvalidInactivityPolicy`
+
+- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
+- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
+  window would start before the reporter could ever be active. A threshold of
+  `0` disables inactivity tracking and requires `warning_secs = 0`.
+- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
+  policy, or a warning lead time shorter than or equal to the suspension
+  threshold.
+
+### 27 `NotWhitelisted`
+
+- **Raised by:** `set_reporter(reporter, role, name)` while whitelist mode is
+  on, and `unwhitelist_reporter(reporter)`.
+- **Cause:** On `set_reporter`, the address is not already registered and is
+  not on the whitelist. On `unwhitelist_reporter`, the address has no
+  whitelist entry.
+- **Remedy:** On registration, ask a maintainer to call
+  `whitelist_reporter(reporter)` first. On removal, check
+  `is_whitelisted(reporter)` before calling.
+
+### 6 `InvalidStakeAmount`
+
+- **Raised by:** `delegate_stake`, `withdraw_delegated_stake`.
+- **Cause:** `amount` is zero or negative, or adding it to the reporter's
+  total stake would overflow `i128`.
+- **Remedy:** Use a positive amount that fits in the reporter's remaining
+  stake headroom.
+
+### 5 `InsufficientStake`
+
+- **Raised by:** `withdraw_delegated_stake`.
+- **Cause:** `amount` is more than this delegator locked for this reporter.
+- **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
+  most that amount.
+### 28 `ReporterBanned`
+
+- **Raised by:** `set_reporter(reporter, role, name)`.
+- **Cause:** `reporter` is on the ban list. A ban is permanent:
+  `ban_reporter` records it and there is no call that removes it.
+- **Remedy:** Nobody can register that address again. Use a different
+  address, and check `is_banned(reporter)` before asking an admin to register
+  one.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -275,11 +343,10 @@ when several apply the caller sees the first:
 | --- | --- |
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_reserve` | auth, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
-
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `set_supply_feed` | auth, `AssetNotListed`, `InvalidFeedKey` |
+| `clear_supply_feed` | auth, `AssetNotListed` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
 | `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `ReporterOnProbation`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
@@ -288,6 +355,7 @@ when several apply the caller sees the first:
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
+| `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 
 ### 1 `NotAStellarAsset`
 
@@ -328,7 +396,7 @@ when several apply the caller sees the first:
   grant the role with `reporter-registry.set_reporter(poster, SupplyPoster, name)`;
   the poster must also keep the configured minimum XLM balance.
 
-### 16 `InsufficientStake`
+### 21 `InsufficientStake`
 
 - **Raised by:** `post_supply`.
 - **Cause:** The poster is registered as a supply poster but its current XLM
@@ -453,7 +521,7 @@ when several apply the caller sees the first:
   `upgrade_proposed` is the intended signal to raise an alarm before that
   ledger closes.
 
-### 17 `Paused`
+### 20 `Paused`
 
 - **Raised by:** `post_supply`, `post_reserve`, `is_covered`.
 - **Cause:** An admin called `pause()` and has not called `unpause()` yet.
@@ -464,7 +532,7 @@ when several apply the caller sees the first:
   show the paused state in the UI. `coverage`, `get_supply`, `get_reports`
   and `coverage_status` keep working while paused.
 
-### 18 `LedgerTooOld`
+### 22 `LedgerTooOld`
 
 - **Raised by:** `post_supply(poster, sac, amount, ledger, breakdown_hash)`.
 - **Cause:** `ledger` is more than 720 ledgers behind the current ledger
@@ -474,7 +542,7 @@ when several apply the caller sees the first:
 - **Remedy:** Recompute supply from a recent ledger and post its sequence.
   Exactly 720 ledgers of lag is accepted.
 
-### 19 `NoReportToRetract`
+### 23 `NoReportToRetract`
 
 - **Raised by:** `retract_reserve(reporter, sac)`.
 - **Cause:** The authorised reporter has no stored report for the tier their
@@ -483,7 +551,7 @@ when several apply the caller sees the first:
 - **Remedy:** Sign with the address that posted the report, and confirm the
   report still exists at the reporter's current tier.
 
-### 20 `TooManyReportersPerAsset`
+### 24 `TooManyReportersPerAsset`
 
 - **Raised by:** `post_reserve`.
 - **Cause:** the asset already holds reports from
@@ -548,6 +616,77 @@ when several apply the caller sees the first:
   `InvalidUri`). `doc_hash` is what proves the content, so a stable, short
   link is fine.
 
+### 26 `InvalidHash`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** `breakdown_hash` or `doc_hash` is all zeros (`[0u8; 32]`), which
+  indicates an uncomputed hash and produces an unverifiable record.
+- **Remedy:** Compute the SHA-256 digest of the off-chain breakdown or
+  attestation document and pass the non-zero 32-byte hash.
+### 29 `NoPreviousReport`
+
+- **Raised by:** `post_reserve_delta`.
+- **Cause:** The reporter has no stored figure for the asset at the tier
+  they speak at now, so there is nothing to apply a delta to. This includes
+  a reporter whose role changed since their last report.
+- **Remedy:** Post a full figure with `post_reserve` first, then use deltas.
+
+### 27 `AliasCycle`
+
+- **Raised by:** `canonical_asset`.
+- **Cause:** The asset's alias chain revisits an asset it has already passed
+  through, so it never reaches a canonical asset. `alias_asset` only rejects
+  `old == new`, so an admin can build a longer loop across several calls.
+- **Remedy:** Re-point one of the aliases in the loop with `alias_asset` so
+  the chain terminates. Until then the coverage views report no coverage for
+  every asset on the loop.
+
+### 28 `AliasMaxDepthExceeded`
+
+- **Raised by:** `canonical_asset`.
+- **Cause:** The alias chain is longer than `ALIAS_MAX_DEPTH` (15) hops, the
+  ceiling that bounds how many storage reads one coverage query may make.
+- **Remedy:** Collapse the chain by pointing the early aliases straight at the
+  canonical asset.
+
+### 30 `InvalidFeedKey`
+
+- **Raised by:** `set_supply_feed(sac, feed_key)`.
+- **Cause:** `feed_key` is empty, longer than 256 bytes, or contains a byte
+  outside visible non-space ASCII (for example a space or a newline).
+- **Remedy:** Pass the external Horizon supply feed key as 1 to 256 bytes of
+  printable ASCII with no whitespace, or call `clear_supply_feed(sac)` to
+  remove an anchor. The key is only a reference; the ledger never fetches it.
+
+### 31 `RateLimited`
+
+- **Raised by:** `post_reserve`, `can_post_reserve`, `can_post_report`.
+- **Cause:** The ledger has a positive `report_rate_limit()` and this reporter
+  already posted a reserve report for this asset less than that many seconds
+  ago. The limit is per `(reporter, asset)` pair; another reporter or another
+  asset is not blocked.
+- **Remedy:** Wait until `last_post_timestamp + report_rate_limit()` seconds
+  have passed for this reporter and asset, then post again. A post exactly at
+  the boundary is accepted. The admin can lower or disable the limit with
+  `set_report_rate_limit` (`0` disables it).
+### 32 `EmptyBatch`
+
+- **Raised by:** `post_reserves`.
+- **Cause:** `entries` is empty.
+- **Remedy:** Pass at least one `ReserveEntry`.
+
+### 33 `CoverageAboveCeiling`
+
+- **Raised by:** `post_reserve(reporter, sac, amount, as_of, doc_hash, doc_uri)`.
+- **Cause:** the posted reserves would give the asset more coverage than the
+  ledger admin's `max_coverage_bps` ceiling allows (for example 201% against a
+  200% ceiling). The figure is refused so a typo or an inflated claim cannot
+  be published as a misleading super-overcollateralisation number. A supply
+  snapshot must exist for this check; without one there is no ratio to judge.
+- **Remedy:** Recheck the amount and its smallest-unit scaling, or ask the
+  ledger admin to raise `max_coverage_bps`. The current ceiling is readable
+  with `max_coverage_bps()`; the default is `MAX_PLAUSIBLE_BPS` (10,000%).
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end
@@ -593,30 +732,107 @@ users meet most.
 - **Raised by:** the vault constructor.
 - **Cause:** `large_withdrawal_threshold` is negative.
 - **Remedy:** Configure a non-negative amount in the asset's smallest unit.
-### 4 `NoPendingAdmin`
+### 5 `NoPendingAdmin`
 
 - **Raised by:** `accept_admin`.
 - **Cause:** No admin transfer has been proposed with `propose_admin`.
 - **Remedy:** Have the current vault admin call `propose_admin(new_admin)` first.
-### 4 `InvalidDelay`
+### 6 `InvalidDelay`
 
 - **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
 - **Cause:** Adding the configured delay to the current ledger timestamp
   overflows `u64`.
 - **Remedy:** Configure a delay that fits in the remaining timestamp range.
 
-### 5 `NoPendingWithdrawal`
+### 7 `NoPendingWithdrawal`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The caller has no queued withdrawal.
 - **Remedy:** Call `request_withdraw` and execute it after its available time.
 
-### 6 `WithdrawalDelayNotElapsed`
+### 8 `WithdrawalDelayNotElapsed`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The queued withdrawal's `available_at` is later than the current
   ledger timestamp.
 - **Remedy:** Retry at or after `available_at`.
+
+### 9 `ReserveAssetNotApproved`
+
+- **Raised by:** `deposit`.
+- **Cause:** The reserve denomination whitelist is enabled and the vault's
+  configured asset is not in the approved set.
+- **Remedy:** The vault admin approves the asset with
+  `set_approved_reserve(asset, true)`, or disables the whitelist. Withdrawals are
+  never blocked by this error.
+
+### 10 `InvalidCoverageFloor`
+
+- **Raised by:** `covered-vault.set_coverage_floor`.
+- **Cause:** The requested floor is `0` bps. A zero floor would mark nothing
+  at-risk, so the vault requires a positive floor.
+- **Remedy:** Pass a positive bps value, for example `10_000` for 100%.
+
+### 11 `InvalidLockDuration`
+
+- **Raised by:** `lock_stake`.
+- **Cause:** `duration_secs` is zero.
+- **Remedy:** Pass a positive duration in seconds.
+
+### 12 `StakeLocked`
+
+- **Raised by:** `withdraw`, `execute_withdraw`.
+- **Cause:** The account has a stake lock whose `until` timestamp is later than
+  the ledger timestamp.
+- **Remedy:** Wait until `stake_lock_until(to)`, or ask the ledger admin to
+  call `unlock_stake(to)` when the dispute is resolved.
+
+### 13 `NotLocked`
+
+- **Raised by:** `unlock_stake`.
+- **Cause:** The account has no stake lock entry.
+- **Remedy:** Check `stake_lock_until(account)` first; nothing needs clearing
+  when it returns `None`.
+### 14 `InvalidFee`
+
+- **Raised by:** `set_fee(fee_bps, recipient)`.
+- **Cause:** `fee_bps` is greater than `MAX_FEE_BPS = 1_000` (10%). The vault
+  refuses a fee large enough to change what a deposit is really for.
+- **Remedy:** Pass a fee between `0` and `1_000` basis points. `0` turns the
+  fee off.
+
+### 15 `Paused`
+
+- **Raised by:** `deposit`, `withdraw`, `request_withdraw`, `execute_withdraw`.
+- **Cause:** The vault admin has asserted a per-vault pause with `pause`, and
+  freezing this vault rejects every fund-moving call until `unpause` is called.
+  The pause does not touch the coverage ledger or any other vault.
+- **Remedy:** Wait for the admin to call `unpause`, or check
+  `coverage-ledger.is_paused()` / `vault.is_paused()` to tell a paused vault
+  from an under-backed one (`NotCovered`).
+
+### 16 `EmergencyWithdrawalPending`
+
+- **Raised by:** `propose_emergency_withdrawal`.
+- **Cause:** an emergency withdrawal is already scheduled. Only one may be
+  pending, so the withdrawal depositors were told about is the one that runs.
+- **Remedy:** `cancel_emergency_withdrawal` first, or wait for the pending one
+  to execute. `pending_emergency_withdrawal()` shows what is scheduled.
+
+### 17 `NoEmergencyWithdrawal`
+
+- **Raised by:** `execute_emergency_withdrawal`, `cancel_emergency_withdrawal`.
+- **Cause:** nothing is scheduled -- it was never proposed, or it has already
+  executed or been cancelled.
+- **Remedy:** Check `pending_emergency_withdrawal()`, and propose one if the
+  withdrawal is still wanted.
+
+### 18 `EmergencyLocked`
+
+- **Raised by:** `execute_emergency_withdrawal`.
+- **Cause:** the scheduled withdrawal has not served its 48-hour time-lock.
+  The delay is a constant, not a setting, so it cannot be shortened.
+- **Remedy:** Wait until `pending_emergency_withdrawal().unlock_at`.
 
 ## Errors from the asset contract
 
@@ -647,3 +863,12 @@ every contract:
 - **A footprint or archived-entry failure**: the transaction was built without
   restoring an archived entry it needs. Re-simulate and submit what
   simulation returns. See [SPEC.md](SPEC.md#archival-behaviour).
+
+
+## Errors added by #247, #248, #249
+
+- Ledger: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+  `AlreadyGroupMember = 28`, `NotGroupMember = 29`,
+  `CoverageWindowTooShort = 30`.
+- Vault: `EmergencyWithdrawalPending = 9`, `NoEmergencyWithdrawal = 10`,
+  `EmergencyLocked = 11`.
