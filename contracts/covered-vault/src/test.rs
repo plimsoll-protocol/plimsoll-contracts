@@ -569,7 +569,7 @@ fn can_deposit_uses_the_stored_min_tier() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
-    assert_eq!(f.vault.version(), 3);
+    assert_eq!(f.vault.version(), 4);
 }
 
 // ---- simulate_coverage ----------------------------------------------------
@@ -1343,3 +1343,163 @@ fn a_paused_vault_emits_paused_and_unpaused_events() {
 }
 
 // ---- reserve denomination whitelist (#307) -------------------------------
+
+// ---- emergency withdrawal override (issue #248) ----
+
+#[test]
+fn an_emergency_withdrawal_is_scheduled_with_a_48_hour_lock() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let unlock_at = f
+        .vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    assert_eq!(unlock_at, T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS);
+    let pending = f.vault.pending_emergency_withdrawal().unwrap();
+    assert_eq!(pending.owner, f.user);
+    assert_eq!(pending.to, f.user);
+    assert_eq!(pending.amount, 40 * UNIT);
+    assert_eq!(pending.unlock_at, unlock_at);
+}
+
+#[test]
+fn proposing_an_emergency_withdrawal_requires_the_admin() {
+    let f = setup();
+    f.env.mock_auths(&[]);
+    assert!(f
+        .vault
+        .try_propose_emergency_withdrawal(&f.user, &f.user, &UNIT)
+        .is_err());
+}
+
+#[test]
+fn an_emergency_withdrawal_refuses_a_bad_amount() {
+    let f = setup();
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &0),
+        Err(Ok(VaultError::InvalidAmount.into()))
+    );
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &UNIT),
+        Err(Ok(VaultError::InsufficientBalance.into()))
+    );
+}
+
+// One at a time, so the pending withdrawal depositors were told about is the
+// one that runs.
+#[test]
+fn a_second_emergency_withdrawal_is_refused_while_one_is_pending() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(10 * UNIT));
+    assert_eq!(
+        f.vault
+            .try_propose_emergency_withdrawal(&f.user, &f.user, &(10 * UNIT)),
+        Err(Ok(VaultError::EmergencyWithdrawalPending.into()))
+    );
+}
+
+#[test]
+fn an_emergency_withdrawal_will_not_run_before_its_unlock() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::EmergencyLocked.into()))
+    );
+    // One second short still counts as locked.
+    f.env
+        .ledger()
+        .set_timestamp(T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS - 1);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::EmergencyLocked.into()))
+    );
+}
+
+#[test]
+fn an_emergency_withdrawal_runs_once_the_lock_has_passed() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    let before = f.token.balance(&f.user);
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(60 * UNIT));
+    f.env
+        .ledger()
+        .set_timestamp(T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS);
+    let remaining = f.vault.execute_emergency_withdrawal();
+    assert_eq!(remaining, 40 * UNIT);
+    assert_eq!(f.vault.balance(&f.user), 40 * UNIT);
+    assert_eq!(f.token.balance(&f.user), before + 60 * UNIT);
+    assert_eq!(f.vault.pending_emergency_withdrawal(), None);
+}
+
+#[test]
+fn an_emergency_withdrawal_can_be_cancelled() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    f.env.mock_auths(&[]);
+    assert!(f.vault.try_cancel_emergency_withdrawal().is_err());
+    f.env.mock_all_auths();
+    f.vault.cancel_emergency_withdrawal();
+    assert_eq!(f.vault.pending_emergency_withdrawal(), None);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::NoEmergencyWithdrawal.into()))
+    );
+}
+
+#[test]
+fn executing_with_nothing_scheduled_is_refused() {
+    let f = setup();
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::NoEmergencyWithdrawal.into()))
+    );
+}
+
+// The balance is checked again at execution, so a withdrawal the owner has
+// since spent down through the normal path cannot overdraw them.
+#[test]
+fn an_emergency_withdrawal_rechecks_the_balance_when_it_runs() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    f.vault.withdraw(&f.user, &(80 * UNIT));
+    f.env
+        .ledger()
+        .set_timestamp(T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS);
+    assert_eq!(
+        f.vault.try_execute_emergency_withdrawal(),
+        Err(Ok(VaultError::InsufficientBalance.into()))
+    );
+}
+
+// An incident is exactly when this path is needed, so the pause must not
+// block it; the 48-hour notice is what protects depositors.
+#[test]
+fn an_emergency_withdrawal_runs_while_the_vault_is_paused() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    f.vault.deposit(&f.user, &(100 * UNIT));
+    f.vault
+        .propose_emergency_withdrawal(&f.user, &f.user, &(40 * UNIT));
+    f.vault.pause();
+    f.env
+        .ledger()
+        .set_timestamp(T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS);
+    assert_eq!(f.vault.execute_emergency_withdrawal(), 60 * UNIT);
+}

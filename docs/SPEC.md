@@ -1408,63 +1408,68 @@ real report. Readers should weigh `watchers` accordingly.
 ## covered-vault (reference consumer)
 
 A deposit vault for one asset that refuses deposits while the asset is not
-covered. Withdrawals are not coverage-gated, but withdrawals above the
-configured threshold also require an approver.
+covered. Withdrawals are never gated on coverage, but a withdrawal above the
+configured threshold also needs the approver, and when the admin has set a
+withdrawal delay a withdrawal must be requested before it can be executed.
 
 **Storage**
 
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Admin` | instance | `Address` |
+| `PendingAdmin` | instance | `Address` proposed by `propose_admin` (absent means none) |
 | `Config` | instance | `VaultConfig` |
-| `Balance(Address)` | persistent | `i128` |
 | `Paused` | instance | `bool` (absent means not paused) |
-
-**Functions**
-
-| Function | Auth | Returns | Errors | Event |
-| --- | --- | --- | --- | --- |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered`, `Paused` | `deposited {from} amount` |
-| `withdraw(to: Address, amount: i128)` | to and approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance`, `Paused` | `withdrawn {to} amount` |
-
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
-covered. The deployer supplies the vault admin, who can configure a withdrawal delay.
-Withdrawals are never gated on coverage, but when the delay is non-zero they
-must be requested before they can be executed.
-
-**Storage**
-
-| Key | Storage | Value |
-| --- | --- | --- |
-| `Admin` | instance | `Address` |
-| `Config` | instance | `VaultConfig` |
+| `WithdrawalDelay` | instance | `u64` seconds (absent means no delay) |
+| `Fee` | instance | `u32` basis points and the recipient (absent means no fee) |
+| `CoverageFloor` | instance | `u32` basis points below which the vault reads at risk (absent means none) |
+| `AtRisk` | instance | `bool`: the last computed at-risk state |
+| `ReserveWhitelistEnabled` | instance | `bool` (absent means off) |
+| `EmergencyWithdrawal` | instance | `EmergencyWithdrawal`: the one time-locked withdrawal awaiting execution (absent means none) |
+| `ReserveSnapshots` | instance | `Vec<ReserveSnapshot>`: the snapshot ring, oldest first |
+| `WithdrawalQueue` | instance | `Vec<(Address, i128, u32)>`: queued requests |
 | `Balance(Address)` | persistent | `i128` |
+| `PendingWithdrawal(Address)` | persistent | `PendingWithdrawal`: amount and the timestamp it becomes available |
+| `ApprovedReserve(Address)` | persistent | present when the asset is an approved reserve denomination |
+| `Lock(Address)` | persistent | `u64`: timestamp until which the account's stake is locked |
 
 **Functions**
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, admin: Address)` | — | — | — | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount`, `coverage_dropped {asset}` |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, admin: Address)` | — | — | — | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount` |
-| `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `StakeLocked`, `InsufficientBalance` | `withdrawn {to} amount` |
-| `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount, balance_after`, `coverage_dropped {asset}` |
+| `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
+| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered`, `ReserveAssetNotApproved`, `Paused` | `deposited {from} amount, balance_after`, `coverage_dropped {asset}` |
+| `withdraw(to: Address, amount: i128)` | to, and the approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance`, `StakeLocked`, `Paused` | `withdrawn {to} amount, balance_after` |
 | `request_withdraw(to: Address, amount: i128)` | to | `u64 available_at` | `InvalidAmount`, `InsufficientBalance`, `InvalidDelay`, `Paused` | `withdrawal_queued {to} amount, available_at` |
-| `execute_withdraw(to: Address)` | to | `i128` new balance | `NoPendingWithdrawal`, `WithdrawalDelayNotElapsed`, `InsufficientBalance`, `Paused` | `withdrawn {to} amount, balance_after` |
+| `execute_withdraw(to: Address)` | to | `i128` new balance | `NoPendingWithdrawal`, `WithdrawalDelayNotElapsed`, `InsufficientBalance`, `StakeLocked`, `Paused` | `withdrawn {to} amount, balance_after` |
 | `set_withdrawal_delay(delay_seconds: u64)` | admin | `()` | `InvalidDelay` | — |
 | `withdrawal_delay_seconds()` | — | `u64` | — | — |
+| `add_withdrawal_request(requester: Address, amount: i128, unlock_ledger: u32)` | requester | `()` | — | `withdrawal_queued {requester} amount, unlock_ledger` |
+| `get_withdrawal_queue(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, i128, u32)>` (requester, amount, unlock ledger; empty when nothing is pending) | — | — |
 | `set_fee(fee_bps: u32, recipient: Address)` | admin | `()` | `InvalidFee` | `fee_set {recipient} fee_bps` |
 | `fee_bps()` | — | `u32` | — | — |
 | `fee_recipient()` | — | `Option<Address>` | — | — |
-| `balance(of: Address)` | — | `i128` | — | — |
+| `balance(of: Address)` | — | `i128` (the tracked per-depositor balance) | — | — |
+| `get_balance()` | — | `i128` (the vault's balance read from the asset's SAC) | — | — |
 | `config()` | — | `VaultConfig` | — | — |
 | `version()` | — | `u32` | — | — |
-| `admin()` | — | `Address` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
 | `simulate_coverage(proposed_reserve: i128)` | — | `u128` | — | — |
+| `health_score()` | — | `Option<u32>` | — | — |
+| `set_approved_reserve(asset: Address, approved: bool)` | admin | `bool` (whether the set changed) | — | `approved_reserve_set {asset} approved` |
+| `is_approved_reserve(asset: Address)` | — | `bool` (an approved denomination, whether or not the whitelist currently gates deposits) | — | — |
+| `set_reserve_whitelist_enabled(enabled: bool)` | admin | `()` | — | `reserve_whitelist_enabled_set enabled` |
+| `reserve_whitelist_enabled()` | — | `bool` | — | — |
+| `record_reserve_snapshot()` | — | `ReserveSnapshot` | — | `reserve_snapshot_recorded ledger, reserves, supply, coverage_bps` |
+| `reserve_snapshot_at(ledger: u32)` | — | `Option<ReserveSnapshot>` | — | — |
+| `latest_reserve_snapshot()` | — | `Option<ReserveSnapshot>` | — | — |
+| `reserve_snapshots()` | — | `Vec<ReserveSnapshot>` (oldest first) | — | — |
+| `get_audit_log(start: u64, limit: u32)` | — | `Vec<AuditEntry>` | — | — |
+| `audit_log_count()` | — | `u64` | — | — |
+| `set_coverage_floor(floor_bps: u32)` | admin | `()` | `InvalidCoverageFloor` | `coverage_floor_set floor_bps` |
+| `coverage_floor_bps()` | — | `u32` | — | — |
+| `is_at_risk()` | — | `bool` | — | — |
+| `sync_at_risk()` | — | `bool` | — | `at_risk_changed at_risk` |
 | `admin()` | — | `Address` | — | — |
 | `pending_admin()` | — | `Option<Address>` | — | — |
 | `propose_admin(new_admin: Address)` | admin | `()` | — | `vault_admin_proposed {new_admin}` |
@@ -1474,12 +1479,10 @@ must be requested before they can be executed.
 | `unlock_stake(account: Address)` | ledger admin | `()` | `NotLocked` | `stake_unlocked {account}` |
 | `stake_lock_until(account: Address)` | — | `Option<u64>` | — | — |
 | `is_stake_locked(account: Address)` | — | `bool` | — | — |
-| `get_balance()` | — | `i128` (the vault's balance read from the asset's SAC, not the tracked per-depositor sum) | — | — |
-| `is_approved_reserve(asset: Address)` | — | `bool` (an approved denomination, whether or not the whitelist currently gates deposits) | — | — |
-| `reserve_whitelist_enabled()` | — | `bool` | — | — |
-| `reserve_snapshots()` | — | `Vec<ReserveSnapshot>` (oldest first) | — | — |
-| `add_withdrawal_request(requester: Address, amount: i128, unlock_ledger: u32)` | requester | `()` | — | `withdrawal_queued {requester} amount, unlock_ledger` |
-| `get_withdrawal_queue(cursor: Option<u32>, limit: u32)` | — | `Vec<(Address, i128, u32)>` (requester, amount, unlock ledger; empty when nothing is pending) | — | — |
+| `propose_emergency_withdrawal(owner: Address, to: Address, amount: i128)` | admin | `u64` (unlock timestamp) | `InvalidAmount`, `EmergencyWithdrawalPending`, `InsufficientBalance`, `InvalidDelay` | `emergency_withdrawal_proposed {owner, to} amount, unlock_at` |
+| `execute_emergency_withdrawal()` | admin | `i128` (owner's balance afterwards) | `NoEmergencyWithdrawal`, `EmergencyLocked`, `InsufficientBalance` | `emergency_withdrawal_executed {owner, to} amount` |
+| `cancel_emergency_withdrawal()` | admin | `()` | `NoEmergencyWithdrawal` | `emergency_withdrawal_cancelled {owner}` |
+| `pending_emergency_withdrawal()` | — | `Option<EmergencyWithdrawal>` | — | — |
 | `pause()` | admin | `()` | `Paused` | `paused {by}` |
 | `unpause()` | admin | `()` | — | `unpaused {by}` |
 | `is_paused()` | — | `bool` | — | — |
@@ -1492,6 +1495,7 @@ show whether the vault is open without simulating a deposit and reading a
 `update_thresholds` replaces the stored `min_bps`, `max_age`, and `min_tier` in
 one atomic call. The admin's auth is required. Existing deposits are unaffected;
 only future deposit attempts see the new thresholds.
+
 `request_withdraw` replaces any existing request for the same address and
 restarts its delay. It checks the current balance, stores the requested amount
 and `available_at = current timestamp + withdrawal_delay_seconds`, then emits
@@ -1565,6 +1569,28 @@ vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
 `InsufficientBalance = 3`, `InvalidDelay = 4`, `NoPendingWithdrawal = 5`,
 `WithdrawalDelayNotElapsed = 6`. Causes and remedies, and the asset-contract
 errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
+
+### Emergency withdrawal override (issue #248)
+
+A vault admin needs a way to move a depositor's funds out in an incident --
+a compromised depositor key, a frozen asset, a wind-down -- without the
+normal coverage gate and withdrawal approver standing in the way. Giving the
+admin that power outright would make them a custodian, so it is time-locked
+instead.
+
+`propose_emergency_withdrawal` records one pending withdrawal and returns the
+timestamp at which it may run: always `EMERGENCY_WITHDRAWAL_DELAY_SECS`
+(48 hours) ahead. The delay is a constant, not a setting, so an admin cannot
+shorten the window on the withdrawal they are about to make. Only one may be
+pending at a time, so the withdrawal depositors were told about by
+`emergency_withdrawal_proposed` is the one that runs, and
+`cancel_emergency_withdrawal` abandons it.
+
+`execute_emergency_withdrawal` rechecks the balance before transferring: a
+withdrawal the owner has since spent down through the normal path cannot
+overdraw them. It is deliberately **not** gated on the pause, because an
+incident is exactly when this path is needed; the 48-hour notice, not the
+vault's operating state, is what protects depositors.
 
 ### Audit log
 

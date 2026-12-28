@@ -771,6 +771,29 @@ users meet most.
   `coverage-ledger.is_paused()` / `vault.is_paused()` to tell a paused vault
   from an under-backed one (`NotCovered`).
 
+### 16 `EmergencyWithdrawalPending`
+
+- **Raised by:** `propose_emergency_withdrawal`.
+- **Cause:** an emergency withdrawal is already scheduled. Only one may be
+  pending, so the withdrawal depositors were told about is the one that runs.
+- **Remedy:** `cancel_emergency_withdrawal` first, or wait for the pending one
+  to execute. `pending_emergency_withdrawal()` shows what is scheduled.
+
+### 17 `NoEmergencyWithdrawal`
+
+- **Raised by:** `execute_emergency_withdrawal`, `cancel_emergency_withdrawal`.
+- **Cause:** nothing is scheduled -- it was never proposed, or it has already
+  executed or been cancelled.
+- **Remedy:** Check `pending_emergency_withdrawal()`, and propose one if the
+  withdrawal is still wanted.
+
+### 18 `EmergencyLocked`
+
+- **Raised by:** `execute_emergency_withdrawal`.
+- **Cause:** the scheduled withdrawal has not served its 48-hour time-lock.
+  The delay is a constant, not a setting, so it cannot be shortened.
+- **Remedy:** Wait until `pending_emergency_withdrawal().unlock_at`.
+
 ## Errors from the asset contract
 
 `covered-vault` moves tokens with the asset's SAC, so these SAC codes can

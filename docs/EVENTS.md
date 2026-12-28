@@ -361,6 +361,42 @@ during which `is_reporter_active` still answers `true` and
 takes effect the moment it passes. See
 [SPEC.md](SPEC.md#reporter-expiry-and-grace-period-issues-92-and-140).
 
+### `emergency_withdrawal_proposed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `emergency_withdrawal_proposed` | `Symbol` |
+| topic 1 | `owner` | `Address` (account) |
+| topic 2 | `to` | `Address` (account) |
+| data | `amount` | `i128` |
+| data | `unlock_at` | `u64` |
+
+Raised by `propose_emergency_withdrawal`. `unlock_at` is the first timestamp
+at which the withdrawal may run, always 48 hours ahead. This event is the
+notice depositors get, so watch it on any vault you hold a balance in. See
+[SPEC.md](SPEC.md#emergency-withdrawal-override-issue-248).
+
+### `emergency_withdrawal_executed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `emergency_withdrawal_executed` | `Symbol` |
+| topic 1 | `owner` | `Address` (account) |
+| topic 2 | `to` | `Address` (account) |
+| data | `amount` | `i128` |
+
+Raised when the scheduled withdrawal transfers. The balance is rechecked
+first, so a withdrawal the owner has since spent down never gets this far.
+
+### `emergency_withdrawal_cancelled`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `emergency_withdrawal_cancelled` | `Symbol` |
+| topic 1 | `owner` | `Address` (account) |
+
+No data map. Raised when the admin abandons a pending emergency withdrawal.
+
 ### `score_decay_updated`
 
 | | Name | Type |

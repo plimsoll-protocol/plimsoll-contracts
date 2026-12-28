@@ -18,7 +18,12 @@ use soroban_sdk::{
 };
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
+
+/// How long an emergency withdrawal must wait before it can run: 48 hours.
+/// Fixed rather than configurable, so an admin cannot shorten the window on
+/// the withdrawal they are about to make.
+pub const EMERGENCY_WITHDRAWAL_DELAY_SECS: u64 = 48 * 3_600;
 
 /// Most reserve snapshots kept on-chain. The ring is deliberately small:
 /// events carry the full history, snapshots are an auditor convenience for
@@ -54,6 +59,9 @@ enum DataKey {
     /// normally; the pause is per-vault and does not pause the coverage ledger.
     Paused,
     Admin,
+    /// The one emergency withdrawal awaiting its time-lock. Absent means none
+    /// is scheduled.
+    EmergencyWithdrawal,
     Config,
     Balance(Address),
     WithdrawalQueue,
@@ -99,6 +107,19 @@ struct PendingWithdrawal {
     available_at: u64,
 }
 
+/// An emergency withdrawal the admin has scheduled but not yet run.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyWithdrawal {
+    /// Whose balance the withdrawal comes out of.
+    pub owner: Address,
+    /// Where the tokens go.
+    pub to: Address,
+    pub amount: i128,
+    /// The first timestamp at which it may run.
+    pub unlock_at: u64,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -120,6 +141,13 @@ pub enum VaultError {
     /// The vault is paused by its admin; deposits and withdrawals are frozen
     /// until `unpause` is called.
     Paused = 15,
+    /// An emergency withdrawal is already scheduled; cancel it before
+    /// proposing another.
+    EmergencyWithdrawalPending = 16,
+    /// No emergency withdrawal is scheduled.
+    NoEmergencyWithdrawal = 17,
+    /// The scheduled emergency withdrawal has not served its time-lock.
+    EmergencyLocked = 18,
 }
 
 #[contractevent]
@@ -183,6 +211,34 @@ pub struct Paused {
 pub struct Unpaused {
     #[topic]
     pub by: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyWithdrawalProposed {
+    #[topic]
+    pub owner: Address,
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+    pub unlock_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyWithdrawalExecuted {
+    #[topic]
+    pub owner: Address,
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyWithdrawalCancelled {
+    #[topic]
+    pub owner: Address,
 }
 
 /// The asset is not covered by the vault's config after a deposit that
@@ -683,6 +739,120 @@ impl CoveredVault {
     /// Whether this vault is currently frozen by its admin.
     pub fn is_paused(env: Env) -> bool {
         paused_flag(&env)
+    }
+
+    /// Schedule an emergency withdrawal of `amount` from `owner`'s balance to
+    /// `to`. Only the stored admin may propose one, only one may be pending at
+    /// a time, and it cannot run for
+    /// [`EMERGENCY_WITHDRAWAL_DELAY_SECS`] -- the delay is the whole point, so
+    /// depositors watching `emergency_withdrawal_proposed` have two days to
+    /// react before the tokens move. Returns the unlock timestamp.
+    ///
+    /// The balance is checked here and again at execution: a withdrawal the
+    /// owner has since spent down cannot run.
+    pub fn propose_emergency_withdrawal(
+        env: Env,
+        owner: Address,
+        to: Address,
+        amount: i128,
+    ) -> u64 {
+        admin(&env).require_auth();
+        if amount <= 0 {
+            panic_with_error!(&env, VaultError::InvalidAmount);
+        }
+        if env.storage().instance().has(&DataKey::EmergencyWithdrawal) {
+            panic_with_error!(&env, VaultError::EmergencyWithdrawalPending);
+        }
+        if amount > balance_of(&env, &owner) {
+            panic_with_error!(&env, VaultError::InsufficientBalance);
+        }
+        let unlock_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(EMERGENCY_WITHDRAWAL_DELAY_SECS)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::InvalidDelay));
+        env.storage().instance().set(
+            &DataKey::EmergencyWithdrawal,
+            &EmergencyWithdrawal {
+                owner: owner.clone(),
+                to: to.clone(),
+                amount,
+                unlock_at,
+            },
+        );
+        bump_instance(&env);
+        EmergencyWithdrawalProposed {
+            owner,
+            to,
+            amount,
+            unlock_at,
+        }
+        .publish(&env);
+        unlock_at
+    }
+
+    /// Run the scheduled emergency withdrawal once its time-lock has passed.
+    /// Returns the owner's balance afterwards.
+    ///
+    /// Deliberately not gated on the pause: an incident is when this path is
+    /// needed, and the 48-hour notice is what protects depositors, not the
+    /// vault's operating state.
+    pub fn execute_emergency_withdrawal(env: Env) -> i128 {
+        admin(&env).require_auth();
+        let pending: EmergencyWithdrawal = env
+            .storage()
+            .instance()
+            .get(&DataKey::EmergencyWithdrawal)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::NoEmergencyWithdrawal));
+        if env.ledger().timestamp() < pending.unlock_at {
+            panic_with_error!(&env, VaultError::EmergencyLocked);
+        }
+        let balance = balance_of(&env, &pending.owner);
+        if pending.amount > balance {
+            panic_with_error!(&env, VaultError::InsufficientBalance);
+        }
+        let balance_after = balance - pending.amount;
+        env.storage()
+            .instance()
+            .remove(&DataKey::EmergencyWithdrawal);
+        set_balance(&env, &pending.owner, balance_after);
+        let cfg = config(&env);
+        token::TokenClient::new(&env, &cfg.asset).transfer(
+            &env.current_contract_address(),
+            &pending.to,
+            &pending.amount,
+        );
+        bump_instance(&env);
+        EmergencyWithdrawalExecuted {
+            owner: pending.owner,
+            to: pending.to,
+            amount: pending.amount,
+        }
+        .publish(&env);
+        balance_after
+    }
+
+    /// Cancel the pending emergency withdrawal before it runs.
+    pub fn cancel_emergency_withdrawal(env: Env) {
+        admin(&env).require_auth();
+        let pending: EmergencyWithdrawal = env
+            .storage()
+            .instance()
+            .get(&DataKey::EmergencyWithdrawal)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::NoEmergencyWithdrawal));
+        env.storage()
+            .instance()
+            .remove(&DataKey::EmergencyWithdrawal);
+        bump_instance(&env);
+        EmergencyWithdrawalCancelled {
+            owner: pending.owner,
+        }
+        .publish(&env);
+    }
+
+    /// The emergency withdrawal awaiting its time-lock, if one is scheduled.
+    pub fn pending_emergency_withdrawal(env: Env) -> Option<EmergencyWithdrawal> {
+        env.storage().instance().get(&DataKey::EmergencyWithdrawal)
     }
 
     /// Replace `min_bps`, `max_age`, and `min_tier` atomically. Only the
