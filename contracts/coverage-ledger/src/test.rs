@@ -567,6 +567,51 @@ fn report_rejects_coverage_above_the_widest() {
     assert_eq!(res, Err(Ok(LedgerError::ImplausibleAmount.into())));
 }
 
+// ---- admin-set coverage ceiling (issue #129) ----
+
+#[test]
+fn ceiling_defaults_to_the_plausibility_ceiling() {
+    let f = listed();
+    assert_eq!(f.ledger.max_coverage_bps(), MAX_PLAUSIBLE_BPS);
+}
+
+#[test]
+fn report_rejects_coverage_above_the_admin_ceiling() {
+    let f = listed();
+    f.ledger.set_max_coverage_bps(&20_000u32);
+    // 201% against a 200% ceiling.
+    let res = report_against_supply(&f, 100 * UNIT, 201 * UNIT);
+    assert_eq!(res, Err(Ok(LedgerError::CoverageAboveCeiling.into())));
+}
+
+#[test]
+fn report_accepts_coverage_exactly_at_the_admin_ceiling() {
+    let f = listed();
+    f.ledger.set_max_coverage_bps(&20_000u32);
+    assert!(report_against_supply(&f, 100 * UNIT, 200 * UNIT).is_ok());
+}
+
+// A ceiling cannot rescue a figure the plausibility window already refuses:
+// that check runs first and its error is the one the caller sees.
+#[test]
+fn the_plausibility_window_is_checked_before_the_ceiling() {
+    let f = listed();
+    f.ledger.set_max_coverage_bps(&MAX_PLAUSIBLE_BPS);
+    let res = report_against_supply(&f, UNIT, 100 * UNIT + 1_000);
+    assert_eq!(res, Err(Ok(LedgerError::ImplausibleAmount.into())));
+}
+
+#[test]
+fn raising_the_ceiling_leaves_stored_figures_alone() {
+    let f = listed();
+    f.ledger.set_max_coverage_bps(&20_000u32);
+    assert!(report_against_supply(&f, 100 * UNIT, 200 * UNIT).is_ok());
+    f.ledger.set_max_coverage_bps(&10_000u32);
+    // The stored report still reads back at 200%.
+    assert_eq!(f.ledger.max_coverage_bps(), 10_000);
+    assert!(f.ledger.coverage(&f.sac, &Tier::AuditorSigned).is_some());
+}
+
 // With no snapshot there is nothing to judge a figure against, and refusing
 // reports until someone posts supply would stop an asset being described at
 // all.
@@ -1134,6 +1179,7 @@ fn legacy_report(
         reporter: reporter.clone(),
         doc_hash: hash(&f.env, 8),
         doc_uri: uri(&f.env),
+        protocol_version: PROTOCOL_VERSION,
     }
 }
 

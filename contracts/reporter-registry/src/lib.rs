@@ -174,7 +174,14 @@ impl ReporterRegistry {
         ReporterRevoked { reporter }.publish(&env);
     }
 
+    /// Returns the reporter's role only while the reporter is still active.
+    /// A trial reporter whose approval has expired (see `set_expiry` /
+    /// `is_reporter_active`) no longer holds a role, so it cannot post
+    /// supply snapshots or reserve reports and its figures stop counting.
     pub fn role_of(env: Env, reporter: Address) -> Option<Role> {
+        if !Self::is_reporter_active(env.clone(), reporter.clone()) {
+            return None;
+        }
         Self::get_reporter(env, reporter).map(|info| info.role)
     }
 

@@ -86,6 +86,9 @@ The first supply post on testnet was
 
 ### `reserve_posted`
 
+One `reserve_posted` is emitted for each stored entry of `post_reserves`, in
+entry order.
+
 | | Name | Type |
 | --- | --- | --- |
 | topic 0 | `reserve_posted` | `Symbol` |
@@ -204,11 +207,35 @@ No data map. Revocation does not delete the reports a reporter already posted,
 but from that transaction on the coverage ledger stops counting them:
 `coverage`, `is_covered`, `get_report` and `get_reports` skip an auditor or
 transcriber report whose reporter no longer holds the matching role (see
-SPEC.md). No `reserve_posted` or other ledger event is raised for this; a
-reader that wants to mirror `coverage` should do the same as the contract and
-treat the reporter's reports as inactive from this event until a later
-`reporter_set` gives the role back. The indexer leaves the history in place. No
-testnet example: nothing has been revoked on the demo deployment.
+SPEC.md). A key rotation is distinct from revocation: it retains the retired
+key's role for previously posted reports while preventing further posts from
+that key. The indexer leaves the history in place. No testnet example.
+
+### `receipt_minted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `receipt_minted` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `amount` | `i128` |
+| data | `balance` | `i128` |
+
+Raised after `stake_changed` when a stake change leaves a reporter with more
+deposit receipts than before. `amount` is what was minted and `balance` what
+the reporter now holds, which equals their tracked stake. For stake recorded
+before receipts existed, `amount` can differ from the change in stake.
+
+### `receipt_burned`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `receipt_burned` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `amount` | `i128` |
+| data | `balance` | `i128` |
+
+Raised after `stake_changed` by `reduce_stake`, and by `revoke` and
+`batch_deregister` with `balance = 0` when the reporter held receipts.
 
 ### `admin_transferred`
 
@@ -277,6 +304,164 @@ Raised by `migrate` on the old vault after its balances and tokens move to
 
 Raised by `import_migration` on the destination vault after it accepts the
 old vault's config and balances. Each vault imports at most once.
+
+### `reserve_approval_changed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_approval_changed` | `Symbol` |
+| topic 1 | `asset` | `Address` |
+| data | `approved` | `bool` |
+
+Raised by `set_approved_reserve` when the approved set actually changes;
+setting the state an asset already has emits nothing. No testnet example yet.
+
+### `reserve_whitelist_toggled`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_whitelist_toggled` | `Symbol` |
+| data | `enabled` | `bool` |
+
+Raised when the admin turns denomination-whitelist enforcement on or off.
+No testnet example yet.
+
+### `reserve_snapshot_recorded`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reserve_snapshot_recorded` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `total_reserves` | `i128` |
+| data | `ledger` | `u32` |
+
+Raised whenever the vault records a reserve snapshot: after every deposit
+and withdrawal, and on an admin's `record_reserve_snapshot()`. Only the most
+recent 32 ledgers are retained on-chain. No testnet example yet.
+
+### `paused`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `paused` | `Symbol` |
+| topic 1 | `by` | `Address` |
+
+No data map. Raised by the admin-only `pause`, which freezes this vault: deposits
+and withdrawals are rejected with `VaultError::Paused` until `unpause` is called.
+The pause is per-vault and does not touch the coverage ledger or any other vault.
+Idempotent: calling `pause` while already paused still emits the event. No
+testnet example yet.
+
+### `unpaused`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `unpaused` | `Symbol` |
+| topic 1 | `by` | `Address` |
+
+No data map. Raised by the admin-only `unpause`, which lifts a previously
+asserted freeze and restores deposits and withdrawals. Idempotent. No testnet
+example yet.
+
+## Additional coverage-ledger events (issue #299)
+
+### `aggregation_strategy_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `aggregation_strategy_set` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `strategy` | `u32` (`0` Freshest, `1` Median, `2` Mean, `3` Min) |
+
+Raised by `coverage-ledger.set_aggregation_strategy`, which requires the admin
+and a listed asset. It changes how `coverage` combines counting reports for
+that asset; `Freshest` is the default and preserves the original behaviour.
+
+## Additional reporter-registry events (issue #296)
+
+### `reporter_endorsed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_endorsed` | `Symbol` |
+| topic 1 | `applicant` | `Address` (account) |
+| topic 2 | `endorser` | `Address` (account) |
+| data | `endorsement_count` | `u32` (valid endorsements after this call) |
+
+Raised by `endorse` when a registered reporter vouches for a pending applicant.
+
+### `endorsement_withdrawn`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `endorsement_withdrawn` | `Symbol` |
+| topic 1 | `applicant` | `Address` (account) |
+| topic 2 | `endorser` | `Address` (account) |
+| data | `endorsement_count` | `u32` (valid endorsements after this call) |
+
+Raised by `withdraw_endorsement` when an endorser removes their vouch.
+
+### `endorsement_threshold_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `endorsement_threshold_set` | `Symbol` |
+| topic 1 | `threshold` | `u32` |
+
+Raised by `set_endorsement_threshold`; `0` disables the confirmation
+requirement.
+
+## Additional covered-vault events (issue #284)
+
+### `coverage_floor_updated`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `coverage_floor_updated` | `Symbol` |
+| data | `old_floor_bps` | `u32` |
+| data | `new_floor_bps` | `u32` |
+
+Raised by `set_coverage_floor`.
+
+### `asset_at_risk`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_at_risk` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` (coverage when the asset was marked) |
+
+Raised by `sync_at_risk` on the transition from healthy to at-risk: current
+coverage is below the configured floor, or no figure exists.
+
+### `asset_recovered`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_recovered` | `Symbol` |
+| topic 1 | `asset` | `Address` (contract) |
+| data | `bps` | `u32` (coverage when the asset recovered) |
+
+Raised by `sync_at_risk` on the transition from at-risk back to healthy.
+
+### `stake_locked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_locked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+| data | `until` | `u64` |
+
+Emitted when the ledger admin locks an account's stake until `until`.
+
+### `stake_unlocked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_unlocked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+
+No data map. Emitted when the ledger admin lifts a stake lock early.
 
 ## Reading these events
 
