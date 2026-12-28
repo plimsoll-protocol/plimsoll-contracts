@@ -5,6 +5,8 @@
 //! Read-only entry points live in [`views`]. Shared validation rules live in
 //! the `plimsoll-validation` crate.
 #![no_std]
+// Reserve posts take the asset, figure, evidence and optional Merkle root.
+#![allow(clippy::too_many_arguments)]
 
 mod pagination;
 
@@ -104,10 +106,6 @@ pub(crate) enum DataKey {
     Admin,
     Registry,
     PendingUpgrade,
-    TtlGrace,
-    /// Ceiling on the coverage a new report may claim, in basis points.
-    /// Absent means `DEFAULT_MAX_COVERAGE_BPS`.
-    MaxCoverageBps,
     Asset(Address),
     Supply(Address),
     Report(Address, Tier),
@@ -207,13 +205,6 @@ pub struct AssetListed {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AssetDelisted {
-    #[topic]
-    pub sac: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SupplyPosted {
     #[topic]
     pub sac: Address,
@@ -273,10 +264,10 @@ pub struct ReserveAmended {
 pub struct ReserveRetracted {
     #[topic]
     pub sac: Address,
-    #[topic]
-    pub tier: Tier,
-    pub reporter: Address,
-    pub as_of: u64,
+    pub min_tier: Tier,
+    pub coverage: Coverage,
+    pub ledger: u32,
+    pub timestamp: u64,
 }
 
 #[contractevent]
@@ -325,41 +316,6 @@ pub struct MinCoverageWindowUpdated {
 pub struct AdminTransferred {
     #[topic]
     pub new_admin: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssuerDelegateSet {
-    #[topic]
-    pub sac: Address,
-    pub delegate: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssuerDelegateCleared {
-    #[topic]
-    pub sac: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeSupplyEnabled {
-    #[topic]
-    pub sac: Address,
-    pub token: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Paused {
-    pub by: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Unpaused {
-    pub by: Address,
 }
 
 #[contractevent]
@@ -426,14 +382,14 @@ pub(crate) fn admin(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Admin)
-        .unwrap_or_else(|| unreachable!("admin is set in the constructor"))
+        .expect("admin is set in the constructor")
 }
 
 pub(crate) fn registry(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Registry)
-        .unwrap_or_else(|| unreachable!("registry is set in the constructor"))
+        .expect("registry is set in the constructor")
 }
 
 pub(crate) fn bump_instance(env: &Env) {
@@ -605,8 +561,8 @@ pub(crate) fn gather_reports_at(
     peek_only: bool,
 ) -> Vec<ReserveReport> {
     let mut out = Vec::new(env);
-    let legacy_key = DataKey::Report(sac.clone(), tier);
-    if let Some(legacy) = read_or_peek_report(env, &legacy_key, peek_only) {
+    if let Some(legacy) = read_persistent::<ReserveReport>(env, &DataKey::Report(sac.clone(), tier))
+    {
         out.push_back(legacy);
     }
     let index_key = DataKey::Reporters(sac.clone(), tier);
@@ -799,18 +755,6 @@ pub(crate) fn pick_counting(
             if skip.get(i).unwrap_or(false) {
                 continue;
             }
-            let r = candidates.get(i).unwrap_or_else(|| unreachable!());
-            best_i = Some(match best_i {
-                None => i,
-                Some(bi) => {
-                    let b = candidates.get(bi).unwrap_or_else(|| unreachable!());
-                    if r.as_of > b.as_of || (r.as_of == b.as_of && r.tier > b.tier) {
-                        i
-                    } else {
-                        bi
-                    }
-                }
-            });
         }
         let i = best_i?;
         let report = candidates.get(i).unwrap_or_else(|| unreachable!());
@@ -882,9 +826,6 @@ fn reclaim_slots(
             kept.push_back(reporter);
         } else {
             env.storage().persistent().remove(&key);
-            env.storage()
-                .persistent()
-                .remove(&DataKey::ReportPostedLedger(sac.clone(), tier, reporter));
         }
     }
     kept
@@ -1346,12 +1287,8 @@ impl CoverageLedger {
             code: code.clone(),
             issuer: issuer.clone(),
             listed_at: env.ledger().timestamp(),
-            display_name,
         };
         write_persistent(&env, &key, &record);
-        let mut index = assets(&env);
-        index.push_back(sac.clone());
-        write_persistent(&env, &DataKey::Assets, &index);
         bump_instance(&env);
         AssetListed { sac, code, issuer }.publish(&env);
         record
@@ -1474,7 +1411,6 @@ impl CoverageLedger {
         breakdown_hash: BytesN<32>,
     ) {
         poster.require_auth();
-        require_not_paused(&env);
         let role = RegistryClient::new(&env, &registry(&env)).role_of(&poster);
         if role != Some(Role::SupplyPoster) {
             panic_with_error!(&env, LedgerError::NotSupplyPoster);
@@ -1487,9 +1423,6 @@ impl CoverageLedger {
         let current_ledger = env.ledger().sequence();
         if ledger > current_ledger {
             panic_with_error!(&env, LedgerError::FutureLedger);
-        }
-        if current_ledger - ledger > MAX_SUPPLY_LEDGER_AGE {
-            panic_with_error!(&env, LedgerError::LedgerTooOld);
         }
         let key = DataKey::Supply(sac.clone());
         if let Some(previous) = peek::<SupplySnapshot>(&env, &key) {
@@ -1505,14 +1438,9 @@ impl CoverageLedger {
             poster: poster.clone(),
         };
         write_persistent(&env, &key, &snapshot);
-        write_persistent(
-            &env,
-            &DataKey::SupplyPostedLedger(sac.clone()),
-            &current_ledger,
-        );
         bump_instance(&env);
         SupplyPosted {
-            sac: sac.clone(),
+            sac,
             amount,
             ledger,
             breakdown_hash,
@@ -1835,13 +1763,15 @@ impl CoverageLedger {
         write_persistent(&env, &key, &record);
         index_dispute(&env, &sac, as_of);
         bump_instance(&env);
-        ReportDisputed {
+        CoverageSnapshotted {
             sac,
-            as_of,
-            disputer: watcher,
-            hold_until_ledger,
+            min_tier,
+            coverage,
+            ledger: snapshot.ledger,
+            timestamp: snapshot.timestamp,
         }
         .publish(&env);
+        snapshot
     }
 
     pub fn resolve_dispute(env: Env, sac: Address, as_of: u64) {

@@ -21,8 +21,8 @@ struct Fixture {
     token: TokenClient<'static>,
     issuer: Address,
     poster: Address,
+    auditor: Address,
     user: Address,
-    approver: Address,
 }
 
 fn setup() -> Fixture {
@@ -49,16 +49,7 @@ fn setup() -> Fixture {
     let approver = Address::generate(&env);
     let vault_id = env.register(
         CoveredVault,
-        (
-            admin.clone(),
-            ledger_id,
-            sac.clone(),
-            10_000u32,
-            DAY,
-            Tier::IssuerSigned,
-            approver.clone(),
-            50 * UNIT,
-        ),
+        (ledger_id, sac.clone(), 10_000u32, DAY, Tier::IssuerSigned),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
     let user = Address::generate(&env);
@@ -71,8 +62,8 @@ fn setup() -> Fixture {
         token,
         issuer,
         poster,
+        auditor,
         user,
-        approver,
     }
 }
 

@@ -2,11 +2,7 @@
 //! cross-contract calls between them.
 #![no_std]
 
-use soroban_sdk::{contractclient, contracttype, Address, Bytes, BytesN, Env, String, Symbol};
-
-pub mod attestation;
-mod ledger_client;
-pub use ledger_client::is_covered;
+use soroban_sdk::{contractclient, contracttype, Address, BytesN, Env, String, Vec};
 
 /// One day of ledgers at a 5-second close time.
 pub const DAY_IN_LEDGERS: u32 = 17_280;
@@ -241,25 +237,6 @@ pub struct AssetRecord {
     pub code: String,
     pub issuer: Address,
     pub listed_at: u64,
-    /// Optional display name set by the admin when listing the asset.
-    pub display_name: Option<Symbol>,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WithdrawalRequest {
-    pub requester: Address,
-    pub amount: i128,
-    pub unlock_ledger: u32,
-}
-
-/// Optional display name set by the admin when listing the asset.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AssetMeta {
-    pub issuer: Address,
-    pub code: Symbol,
-    pub display_name: Option<Symbol>,
 }
 
 #[contracttype]
@@ -356,6 +333,38 @@ pub struct PendingUpgrade {
     pub executable_at_ledger: u32,
 }
 
+/// A frozen point-in-time coverage view for one asset.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageSnapshot {
+    pub sac: Address,
+    pub min_tier: Tier,
+    pub coverage: Coverage,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+/// One holder's balance carried by a vault migration.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultBalance {
+    pub holder: Address,
+    pub amount: i128,
+}
+
+/// Everything a destination vault accepts from the vault it replaces.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultMigration {
+    pub from: Address,
+    pub ledger: Address,
+    pub asset: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub balances: Vec<VaultBalance>,
+}
+
 /// `ceil(a * b / 10_000)` for non-negative `a` and `b`, or `None` when the
 /// result does not fit in `i128`.
 fn mul_div_ceil_bps(a: i128, b: i128) -> Option<i128> {
@@ -385,9 +394,6 @@ fn fractional_bps(remainder: i128, supply: i128) -> u32 {
     low
 }
 
-/// `reserves * 10_000 / supply`, rounded down, saturating at `u32::MAX`.
-/// Zero supply means nothing is owed, so it is reported as `u32::MAX`.
-/// Non-positive reserves report zero.
 pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     if supply <= 0 {
         return u32::MAX;
@@ -408,7 +414,6 @@ pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     }
 }
 
-/// The subset of reporter-registry that coverage-ledger calls.
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
     fn role_of(env: Env, reporter: Address) -> Option<Role>;
@@ -421,57 +426,35 @@ pub trait RegistryInterface {
     fn record_report_outcome(env: Env, ledger: Address, reporter: Address, accepted: bool);
 }
 
-/// The subset of a SEP-41 token that coverage-ledger calls when an asset opts
-/// in to a native supply source.
-#[contractclient(name = "SupplyTokenClient")]
-pub trait SupplyTokenInterface {
-    fn total_supply(env: Env) -> i128;
-}
-
-/// The subset of a coverage hook contract that coverage-ledger calls.
-///
-/// The ledger notifies the registered hook after every write that can change
-/// an asset's coverage. The call is best effort: a hook that fails or traps
-/// is ignored, so it can never block a post.
-#[contractclient(name = "CoverageHookClient")]
-pub trait CoverageHookInterface {
-    fn coverage_changed(env: Env, asset: Address);
+/// The SEP-41 transfer surface coverage-ledger uses to move a dispute bond or
+/// a watcher subscription fee. Bonds are denominated in the disputed asset's
+/// own token; subscription fees in the admin-configured subscription token.
+#[contractclient(name = "SacTransferClient")]
+pub trait SacTransferInterface {
+    fn transfer(env: Env, from: Address, to: Address, amount: i128);
 }
 
 /// The subset of coverage-ledger that consumers call.
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
-    fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
-    fn admin(env: Env) -> Address;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
-    fn is_covered_at(
-        env: Env,
-        sac: Address,
-        min_bps: u32,
-        max_age: u64,
-        min_tier: Tier,
-        as_of_ledger: u32,
-    ) -> bool;
-    fn coverage_status(
-        env: Env,
-        sac: Address,
-        min_bps: u32,
-        max_age: u64,
-        min_tier: Tier,
-    ) -> CoverageStatus;
+    fn admin(env: Env) -> Address;
+}
+
+/// What a destination covered-vault accepts from the vault it replaces.
+#[contractclient(name = "VaultMigrationClient")]
+pub trait VaultMigrationInterface {
+    fn import_migration(env: Env, from_vault: Address, migration: VaultMigration);
 }
 
 #[cfg(test)]
 mod test {
     extern crate std;
-
     use super::*;
     use num_bigint::BigInt;
     use proptest::prelude::*;
 
-    /// Exact `reserves * 10_000 / supply`, clamped the way the contract's
-    /// `i128` implementation must behave.
     fn reference_bps(reserves: i128, supply: i128) -> u32 {
         if supply <= 0 {
             return u32::MAX;

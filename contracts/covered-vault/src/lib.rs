@@ -12,12 +12,12 @@ mod health;
 pub use audit::{AuditAction, AuditEntry};
 
 use plimsoll_types::{
-    coverage_bps, CoverageLedgerClient, Tier, WithdrawalRequest, INSTANCE_EXTEND_TO,
-    INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    CoverageLedgerClient, Tier, VaultBalance, VaultMigration, VaultMigrationClient,
+    INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
 };
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, token, Address, Env, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
+    Address, Env, Executable, Vec,
 };
 
 const VERSION: u32 = 1;
@@ -33,14 +33,11 @@ const MAX_FEE_BPS: u32 = 1_000;
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VaultConfig {
-    pub admin: Address,
     pub ledger: Address,
     pub asset: Address,
     pub min_bps: u32,
     pub max_age: u64,
     pub min_tier: Tier,
-    pub approver: Address,
-    pub large_withdrawal_threshold: i128,
 }
 
 #[contracttype]
@@ -58,6 +55,8 @@ pub(crate) enum DataKey {
     /// is scheduled.
     EmergencyWithdrawal,
     Config,
+    MigratedTo,
+    MigratedFrom,
     Balance(Address),
     WithdrawalQueue,
     PendingAdmin,
@@ -115,7 +114,6 @@ pub struct Deposited {
     #[topic]
     pub from: Address,
     pub amount: i128,
-    pub balance_after: i128,
 }
 
 #[contractevent]
@@ -144,12 +142,11 @@ pub struct Withdrawn {
     #[topic]
     pub to: Address,
     pub amount: i128,
-    pub balance_after: i128,
 }
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WithdrawalQueued {
+pub struct VaultMigrated {
     #[topic]
     pub to: Address,
     pub amount: i128,
@@ -210,7 +207,7 @@ pub(crate) fn config(env: &Env) -> VaultConfig {
     env.storage()
         .instance()
         .get(&DataKey::Config)
-        .unwrap_or_else(|| unreachable!("config is set in the constructor"))
+        .expect("config is set in the constructor")
 }
 
 fn balance_of(env: &Env, who: &Address) -> i128 {
@@ -222,55 +219,6 @@ fn balance_of(env: &Env, who: &Address) -> i128 {
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     balance.unwrap_or(0)
-}
-
-fn lock_until(env: &Env, account: &Address) -> Option<u64> {
-    let key = DataKey::Lock(account.clone());
-    let until = env.storage().persistent().get::<_, u64>(&key);
-    if until.is_some() {
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
-    }
-    until
-}
-
-/// Panic unless the coverage ledger's admin authorised the call. Stake locks
-/// are a protocol-level action, so they answer to the ledger admin rather
-/// than the vault's own admin.
-fn require_ledger_admin(env: &Env) {
-    let cfg = config(env);
-    CoverageLedgerClient::new(env, &cfg.ledger)
-        .admin()
-        .require_auth();
-}
-
-/// Panic when `account` is inside a stake lock. Applied wherever funds leave
-/// the vault.
-fn require_not_locked(env: &Env, account: &Address) {
-    if let Some(until) = lock_until(env, account) {
-        if env.ledger().timestamp() < until {
-            panic_with_error!(env, VaultError::StakeLocked);
-        }
-    }
-}
-
-fn withdrawal_delay(env: &Env) -> u64 {
-    env.storage()
-        .instance()
-        .get(&DataKey::WithdrawalDelay)
-        .unwrap_or(0)
-}
-
-fn pending_withdrawal(env: &Env, who: &Address) -> Option<PendingWithdrawal> {
-    let key = DataKey::PendingWithdrawal(who.clone());
-    let pending = env.storage().persistent().get(&key);
-    if pending.is_some() {
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
-    }
-    pending
 }
 
 fn set_balance(env: &Env, who: &Address, amount: i128) {
@@ -349,27 +297,21 @@ fn is_open(env: &Env, cfg: &VaultConfig) -> bool {
 impl CoveredVault {
     pub fn __constructor(
         env: Env,
-        admin: Address,
         ledger: Address,
         asset: Address,
         min_bps: u32,
         max_age: u64,
         min_tier: Tier,
-        approver: Address,
-        large_withdrawal_threshold: i128,
     ) {
         if large_withdrawal_threshold < 0 {
             panic_with_error!(&env, VaultError::InvalidThreshold);
         }
         let cfg = VaultConfig {
-            admin: admin.clone(),
             ledger,
             asset,
             min_bps,
             max_age,
             min_tier,
-            approver,
-            large_withdrawal_threshold,
         };
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -407,7 +349,14 @@ impl CoveredVault {
 
     pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
         from.require_auth();
-        require_not_paused(&env);
+        if env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::MigratedTo)
+            .is_some()
+        {
+            panic_with_error!(&env, VaultError::Migrated);
+        }
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
@@ -506,8 +455,6 @@ impl CoveredVault {
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
-        require_not_locked(&env, &to);
-        let cfg = config(&env);
         let current = balance_of(&env, &to);
         if amount > current {
             panic_with_error!(&env, VaultError::InsufficientBalance);
@@ -613,125 +560,34 @@ impl CoveredVault {
 
     pub fn can_deposit(env: Env) -> bool {
         let cfg = config(&env);
-        reserve_asset_accepted(&env, &cfg) && is_open(&env, &cfg)
-    }
-
-    /// Approve or remove `asset` as a reserve denomination. Admin only.
-    /// Setting the state it already has is a no-op; returns whether the
-    /// set changed. Approval alone does not gate deposits: see
-    /// [`CoveredVault::set_reserve_whitelist_enabled`]. Removal never
-    /// affects existing balances or withdrawals.
-    pub fn set_approved_reserve(env: Env, asset: Address, approved: bool) -> bool {
-        admin(&env).require_auth();
-        if is_approved_reserve(&env, &asset) == approved {
-            return false;
-        }
-        let key = DataKey::ApprovedReserve(asset.clone());
-        if approved {
-            env.storage().persistent().set(&key, &true);
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
-        } else {
-            env.storage().persistent().remove(&key);
-        }
-        bump_instance(&env);
-        ReserveApprovalChanged { asset, approved }.publish(&env);
-        true
-    }
-
-    /// Whether `asset` is an approved reserve denomination, regardless of
-    /// whether the whitelist currently gates deposits.
-    pub fn is_approved_reserve(env: Env, asset: Address) -> bool {
-        is_approved_reserve(&env, &asset)
-    }
-
-    /// Turn the reserve denomination whitelist on or off. Admin only. It is
-    /// off by default, including on vaults deployed before it existed, so
-    /// enabling it is the deliberate step that starts refusing deposits of
-    /// an unapproved configured asset with
-    /// [`VaultError::ReserveAssetNotApproved`].
-    pub fn set_reserve_whitelist_enabled(env: Env, enabled: bool) {
-        admin(&env).require_auth();
+        cfg.approver.require_auth();
+        let old_threshold_bps = alert_threshold(&env);
         env.storage()
             .instance()
-            .set(&DataKey::ReserveWhitelistEnabled, &enabled);
-        bump_instance(&env);
-        ReserveWhitelistToggled { enabled }.publish(&env);
-    }
-
-    pub fn reserve_whitelist_enabled(env: Env) -> bool {
-        reserve_whitelist_enabled(&env)
-    }
-
-    /// Record a reserve snapshot of the vault's current token balance.
-    /// Admin only, so the bounded ring cannot be churned by anyone else;
-    /// deposits and withdrawals record one automatically.
-    pub fn record_reserve_snapshot(env: Env) -> ReserveSnapshot {
-        admin(&env).require_auth();
-        let snapshot = record_reserve_snapshot(&env, &config(&env));
-        bump_instance(&env);
-        snapshot
-    }
-
-    /// The reserve snapshot recorded at or before `ledger`, or `None` when
-    /// the ring holds nothing that old. Soroban cannot reconstruct state at
-    /// a past ledger, so this answers only from snapshots recorded since
-    /// this feature was deployed, at most `MAX_RESERVE_SNAPSHOTS` of them;
-    /// older history lives in events, off-chain.
-    pub fn reserve_snapshot_at(env: Env, ledger: u32) -> Option<ReserveSnapshot> {
-        let mut best: Option<ReserveSnapshot> = None;
-        for entry in read_reserve_snapshots(&env).iter() {
-            if entry.ledger <= ledger
-                && best
-                    .as_ref()
-                    .is_none_or(|current| entry.ledger >= current.ledger)
-            {
-                best = Some(entry);
-            }
-        }
-        best
-    }
-
-    pub fn latest_reserve_snapshot(env: Env) -> Option<ReserveSnapshot> {
-        read_reserve_snapshots(&env).last()
-    }
-
-    /// Every retained reserve snapshot, oldest first.
-    pub fn reserve_snapshots(env: Env) -> Vec<ReserveSnapshot> {
-        read_reserve_snapshots(&env)
-    }
-
-    /// Audit entries from sequence `start`, oldest first, at most 50 per call.
-    pub fn get_audit_log(env: Env, start: u64, limit: u32) -> soroban_sdk::Vec<AuditEntry> {
-        audit::page(&env, start, limit)
-    }
-
-    /// Number of audit entries written so far.
-    pub fn audit_log_count(env: Env) -> u64 {
-        audit::count(&env)
-    }
-
-    /// Set the minimum coverage ratio (bps) the asset must maintain to stay
-    /// healthy. A value of zero is rejected; the floor is always positive.
-    /// Changing the floor affects the next `sync_at_risk` call, not past
-    /// events or deposit results.
-    pub fn set_coverage_floor(env: Env, floor_bps: u32) {
-        admin(&env).require_auth();
-        if floor_bps == 0 {
-            panic_with_error!(&env, VaultError::InvalidCoverageFloor);
-        }
-        let cfg = config(&env);
-        let old_floor_bps = coverage_floor(&env, &cfg);
+            .set(&DataKey::AlertThreshold, &threshold_bps);
         env.storage()
             .instance()
-            .set(&DataKey::CoverageFloor, &floor_bps);
-        bump_instance(&env);
-        CoverageFloorUpdated {
-            old_floor_bps,
-            new_floor_bps: floor_bps,
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        AlertThresholdUpdated {
+            old_threshold_bps,
+            new_threshold_bps: threshold_bps,
         }
         .publish(&env);
+    }
+
+    /// The configured alert threshold in basis points, or `0` when disabled.
+    pub fn alert_threshold(env: Env) -> u32 {
+        alert_threshold(&env)
+    }
+
+    /// Whether current coverage is below the configured alert threshold.
+    pub fn is_coverage_below_threshold(env: Env) -> bool {
+        let threshold = alert_threshold(&env);
+        if threshold == 0 {
+            return false;
+        }
+        let cfg = config(&env);
+        current_coverage_bps(&env, &cfg).unwrap_or(0) < threshold
     }
 
     /// The coverage floor in bps. Defaults to the deposit gate's `min_bps`

@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{ReportPost, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -54,6 +54,7 @@ struct Fixture {
     ledger_id: Address,
     ledger: CoverageLedgerClient<'static>,
     registry_id: Address,
+    registry: ReporterRegistryClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
@@ -104,6 +105,7 @@ fn setup() -> Fixture {
         ledger_id,
         ledger,
         registry_id,
+        registry,
         sac,
         issuer,
         poster,
@@ -285,16 +287,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger
-        .set_asset_tag(&f.sac, &plimsoll_types::AssetTag::Stablecoin);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    let hook = Address::generate(&f.env);
-    f.ledger.set_coverage_hook(&Some(hook));
-    events.extend(take(&f.env, &f.ledger_id));
-    f.ledger.set_coverage_hook(&None);
-    events.extend(take(&f.env, &f.ledger_id));
-
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
         &f.poster,
@@ -383,9 +375,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
-        "asset_delisted",
-        "asset_tagged",
-        "coverage_hook_set",
         "supply_posted",
         "reserve_posted",
         "reserve_amended",

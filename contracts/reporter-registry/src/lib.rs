@@ -14,9 +14,8 @@ use plimsoll_validation::{
     validate_metadata, validate_name, validate_positive_amount, ValidationError,
 };
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, token::TokenClient, Address, Bytes, BytesN, ContractExecutable, Env, String,
-    Symbol, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, Address,
+    BytesN, ContractExecutable, Env, String,
 };
 
 mod views;
@@ -39,8 +38,6 @@ contractmeta!(
 #[derive(Clone)]
 pub(crate) enum DataKey {
     Admin,
-    StakeAsset,
-    MinStakeStroops,
     Reporter(Address),
     ReporterIndex,
     Expiry(Address),
@@ -145,57 +142,6 @@ pub struct ReporterSet {
     pub reporter: Address,
     pub role: Role,
     pub name: String,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationProposed {
-    #[topic]
-    pub reporter: Address,
-    pub role: Role,
-    pub name: String,
-    pub expires_at_ledger: u32,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationConfirmed {
-    #[topic]
-    pub reporter: Address,
-    pub role: Role,
-    pub name: String,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationExpired {
-    #[topic]
-    pub reporter: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterMetadataUpdated {
-    #[topic]
-    pub reporter: Address,
-    pub name: Option<Symbol>,
-    pub website_uri: Option<String>,
-    pub contact_hash: Option<Bytes>,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterMetadataHashSet {
-    #[topic]
-    pub reporter: Address,
-    pub metadata_hash: Option<BytesN<32>>,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterBanned {
-    #[topic]
-    pub reporter: Address,
 }
 
 #[contractevent]
@@ -442,7 +388,7 @@ pub(crate) fn admin(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Admin)
-        .unwrap_or_else(|| unreachable!("admin is set in the constructor"))
+        .expect("admin is set in the constructor")
 }
 
 pub(crate) fn bump_instance(env: &Env) {
@@ -974,10 +920,10 @@ impl ReporterRegistry {
         write_persistent(&env, &key, &info);
         index_add(&env, &reporter);
         bump_instance(&env);
-        ReporterRegistrationConfirmed {
+        ReporterSet {
             reporter,
-            role: pending.role,
-            name: pending.name,
+            role,
+            name,
         }
         .publish(&env);
     }
@@ -1189,6 +1135,8 @@ impl ReporterRegistry {
         AdminTransferred { new_admin }.publish(&env);
     }
 
+    /// Propose a wasm hash for installation after the upgrade delay. A new
+    /// proposal replaces any pending one and restarts the clock.
     pub fn propose_upgrade(env: Env, wasm_hash: BytesN<32>) {
         admin(&env).require_auth();
         let executable_at_ledger = env
@@ -1210,6 +1158,7 @@ impl ReporterRegistry {
         .publish(&env);
     }
 
+    /// Install the pending wasm once its delay has elapsed.
     pub fn execute_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {
@@ -1229,6 +1178,7 @@ impl ReporterRegistry {
             .update_current_contract(ContractExecutable::Wasm(proposed.wasm_hash));
     }
 
+    /// Cancel the pending upgrade.
     pub fn cancel_upgrade(env: Env) {
         admin(&env).require_auth();
         let proposed = match pending(&env) {
@@ -1353,6 +1303,3 @@ impl ReporterRegistry {
         .publish(&env);
     }
 }
-
-#[cfg(test)]
-mod test;

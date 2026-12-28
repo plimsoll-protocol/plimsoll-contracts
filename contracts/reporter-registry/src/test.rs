@@ -11,7 +11,7 @@ const T0: u64 = 1_700_000_000;
 fn setup() -> (Env, Address, ReporterRegistryClient<'static>) {
     let env = Env::default();
     env.mock_all_auths();
-    env.ledger().set_timestamp(T0);
+    env.ledger().set_timestamp(1_700_000_000);
     let admin = Address::generate(&env);
     let id = env.register(ReporterRegistry, (admin.clone(),));
     let client = ReporterRegistryClient::new(&env, &id);

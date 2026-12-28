@@ -14,6 +14,7 @@ doctest = false
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
 num-bigint = "0.5"
 proptest = "1"
 # The unit tests in attestation.rs use `Address::generate`. Without this the
