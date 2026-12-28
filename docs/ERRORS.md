@@ -112,7 +112,7 @@ registered reporter updating their own entry.
   exceed it.
 - **Remedy:** Use a short, non-empty display name of 1 to 64 bytes.
 
-### 5 `InvalidMetadata`
+### 7 `InvalidMetadata`
 
 - **Raised by:** `update_reporter_metadata(reporter, name, website_uri,
   contact_hash)`.
@@ -128,7 +128,7 @@ registered reporter updating their own entry.
 - **Cause:** The stake change is zero or negative, the top-up overflows `i128`, or the configured minimum is negative.
 - **Remedy:** Pass a positive stake change within `i128` bounds or a non-negative minimum.
 
-### 7 `InsufficientStake`
+### 5 `InsufficientStake`
 
 - **Raised by:** `reduce_stake(reporter, amount)` and `register_reporter(reporter, name)`.
 - **Cause:** The reduction exceeds tracked stake, or the reporter's balance is below `min_stake_stroops` at registration.
@@ -148,6 +148,86 @@ registered reporter updating their own entry.
 - **Remedy:** Continue using the existing role, or ask the registry admin to
   change it with `set_reporter`.
 
+### 21 `AlreadyEndorsed`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser has already endorsed this pending applicant.
+- **Remedy:** Read `endorsements_of(applicant)`; no second endorsement is
+  needed. Withdraw the existing one with `withdraw_endorsement` first if you
+  want to change your vote.
+
+### 22 `EndorsementNotFound`
+
+- **Raised by:** `reporter-registry.withdraw_endorsement`.
+- **Cause:** The caller has no stored endorsement for that applicant.
+- **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
+  endorsement you gave.
+
+### 23 `TooManyEndorsements`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The applicant already has the maximum of 16 valid endorsements.
+- **Remedy:** No more endorsements are needed. Ask an existing endorser to
+  withdraw one before adding another.
+
+### 24 `InsufficientEndorsements`
+
+- **Raised by:** `reporter-registry.confirm_registration`.
+- **Cause:** The endorsement threshold is greater than zero and the applicant
+  has fewer valid endorsements than the threshold.
+- **Remedy:** Wait for enough registered reporters to call `endorse`, then
+  confirm again before the registration window expires.
+
+### 25 `SelfEndorsement`
+
+- **Raised by:** `reporter-registry.endorse`.
+- **Cause:** The endorser and applicant are the same address.
+- **Remedy:** Have a different registered reporter endorse the applicant.
+
+### 26 `InvalidInactivityPolicy`
+
+- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
+- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
+  window would start before the reporter could ever be active. A threshold of
+  `0` disables inactivity tracking and requires `warning_secs = 0`.
+- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
+  policy, or a warning lead time shorter than or equal to the suspension
+  threshold.
+
+### 27 `NotWhitelisted`
+
+- **Raised by:** `set_reporter(reporter, role, name)` while whitelist mode is
+  on, and `unwhitelist_reporter(reporter)`.
+- **Cause:** On `set_reporter`, the address is not already registered and is
+  not on the whitelist. On `unwhitelist_reporter`, the address has no
+  whitelist entry.
+- **Remedy:** On registration, ask a maintainer to call
+  `whitelist_reporter(reporter)` first. On removal, check
+  `is_whitelisted(reporter)` before calling.
+
+### 6 `InvalidStakeAmount`
+
+- **Raised by:** `delegate_stake`, `withdraw_delegated_stake`.
+- **Cause:** `amount` is zero or negative, or adding it to the reporter's
+  total stake would overflow `i128`.
+- **Remedy:** Use a positive amount that fits in the reporter's remaining
+  stake headroom.
+
+### 5 `InsufficientStake`
+
+- **Raised by:** `withdraw_delegated_stake`.
+- **Cause:** `amount` is more than this delegator locked for this reporter.
+- **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
+  most that amount.
+### 28 `ReporterBanned`
+
+- **Raised by:** `set_reporter(reporter, role, name)`.
+- **Cause:** `reporter` is on the ban list. A ban is permanent:
+  `ban_reporter` records it and there is no call that removes it.
+- **Remedy:** Nobody can register that address again. Use a different
+  address, and check `is_banned(reporter)` before asking an admin to register
+  one.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -160,6 +240,7 @@ when several apply the caller sees the first:
 | `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
+| `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 
 ### 1 `NotAStellarAsset`
 
@@ -320,7 +401,7 @@ when several apply the caller sees the first:
   `upgrade_proposed` is the intended signal to raise an alarm before that
   ledger closes.
 
-### 17 `Paused`
+### 20 `Paused`
 
 - **Raised by:** `post_supply`, `post_reserve`, `is_covered`.
 - **Cause:** An admin called `pause()` and has not called `unpause()` yet.
@@ -331,7 +412,7 @@ when several apply the caller sees the first:
   show the paused state in the UI. `coverage`, `get_supply`, `get_reports`
   and `coverage_status` keep working while paused.
 
-### 18 `LedgerTooOld`
+### 22 `LedgerTooOld`
 
 - **Raised by:** `post_supply(poster, sac, amount, ledger, breakdown_hash)`.
 - **Cause:** `ledger` is more than 720 ledgers behind the current ledger
@@ -341,7 +422,7 @@ when several apply the caller sees the first:
 - **Remedy:** Recompute supply from a recent ledger and post its sequence.
   Exactly 720 ledgers of lag is accepted.
 
-### 19 `NoReportToRetract`
+### 23 `NoReportToRetract`
 
 - **Raised by:** `retract_reserve(reporter, sac)`.
 - **Cause:** The authorised reporter has no stored report for the tier their
@@ -382,6 +463,77 @@ when several apply the caller sees the first:
 - **Raised by:** `set_report_proof`.
 - **Cause:** The reporter has no stored report at their current tier.
 - **Remedy:** Post a report first, or use `post_reserve_with_proof`.
+
+### 26 `InvalidHash`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** `breakdown_hash` or `doc_hash` is all zeros (`[0u8; 32]`), which
+  indicates an uncomputed hash and produces an unverifiable record.
+- **Remedy:** Compute the SHA-256 digest of the off-chain breakdown or
+  attestation document and pass the non-zero 32-byte hash.
+### 29 `NoPreviousReport`
+
+- **Raised by:** `post_reserve_delta`.
+- **Cause:** The reporter has no stored figure for the asset at the tier
+  they speak at now, so there is nothing to apply a delta to. This includes
+  a reporter whose role changed since their last report.
+- **Remedy:** Post a full figure with `post_reserve` first, then use deltas.
+
+### 27 `AliasCycle`
+
+- **Raised by:** `canonical_asset`.
+- **Cause:** The asset's alias chain revisits an asset it has already passed
+  through, so it never reaches a canonical asset. `alias_asset` only rejects
+  `old == new`, so an admin can build a longer loop across several calls.
+- **Remedy:** Re-point one of the aliases in the loop with `alias_asset` so
+  the chain terminates. Until then the coverage views report no coverage for
+  every asset on the loop.
+
+### 28 `AliasMaxDepthExceeded`
+
+- **Raised by:** `canonical_asset`.
+- **Cause:** The alias chain is longer than `ALIAS_MAX_DEPTH` (15) hops, the
+  ceiling that bounds how many storage reads one coverage query may make.
+- **Remedy:** Collapse the chain by pointing the early aliases straight at the
+  canonical asset.
+
+### 30 `InvalidFeedKey`
+
+- **Raised by:** `set_supply_feed(sac, feed_key)`.
+- **Cause:** `feed_key` is empty, longer than 256 bytes, or contains a byte
+  outside visible non-space ASCII (for example a space or a newline).
+- **Remedy:** Pass the external Horizon supply feed key as 1 to 256 bytes of
+  printable ASCII with no whitespace, or call `clear_supply_feed(sac)` to
+  remove an anchor. The key is only a reference; the ledger never fetches it.
+
+### 31 `RateLimited`
+
+- **Raised by:** `post_reserve`, `can_post_reserve`, `can_post_report`.
+- **Cause:** The ledger has a positive `report_rate_limit()` and this reporter
+  already posted a reserve report for this asset less than that many seconds
+  ago. The limit is per `(reporter, asset)` pair; another reporter or another
+  asset is not blocked.
+- **Remedy:** Wait until `last_post_timestamp + report_rate_limit()` seconds
+  have passed for this reporter and asset, then post again. A post exactly at
+  the boundary is accepted. The admin can lower or disable the limit with
+  `set_report_rate_limit` (`0` disables it).
+### 32 `EmptyBatch`
+
+- **Raised by:** `post_reserves`.
+- **Cause:** `entries` is empty.
+- **Remedy:** Pass at least one `ReserveEntry`.
+
+### 33 `CoverageAboveCeiling`
+
+- **Raised by:** `post_reserve(reporter, sac, amount, as_of, doc_hash, doc_uri)`.
+- **Cause:** the posted reserves would give the asset more coverage than the
+  ledger admin's `max_coverage_bps` ceiling allows (for example 201% against a
+  200% ceiling). The figure is refused so a typo or an inflated claim cannot
+  be published as a misleading super-overcollateralisation number. A supply
+  snapshot must exist for this check; without one there is no ratio to judge.
+- **Remedy:** Recheck the amount and its smallest-unit scaling, or ask the
+  ledger admin to raise `max_coverage_bps`. The current ceiling is readable
+  with `max_coverage_bps()`; the default is `MAX_PLAUSIBLE_BPS` (10,000%).
 
 ## VaultError
 
@@ -429,6 +581,83 @@ users meet most.
 - **Cause:** `large_withdrawal_threshold` is negative.
 - **Remedy:** Configure a non-negative amount in the asset's smallest unit.
 
+### 9 `ReserveAssetNotApproved`
+
+- **Raised by:** `deposit`.
+- **Cause:** The reserve denomination whitelist is enabled and the vault's
+  configured asset is not in the approved set.
+- **Remedy:** The vault admin approves the asset with
+  `set_approved_reserve(asset, true)`, or disables the whitelist. Withdrawals are
+  never blocked by this error.
+
+### 10 `InvalidCoverageFloor`
+
+- **Raised by:** `covered-vault.set_coverage_floor`.
+- **Cause:** The requested floor is `0` bps. A zero floor would mark nothing
+  at-risk, so the vault requires a positive floor.
+- **Remedy:** Pass a positive bps value, for example `10_000` for 100%.
+
+### 11 `InvalidLockDuration`
+
+- **Raised by:** `lock_stake`.
+- **Cause:** `duration_secs` is zero.
+- **Remedy:** Pass a positive duration in seconds.
+
+### 12 `StakeLocked`
+
+- **Raised by:** `withdraw`, `execute_withdraw`.
+- **Cause:** The account has a stake lock whose `until` timestamp is later than
+  the ledger timestamp.
+- **Remedy:** Wait until `stake_lock_until(to)`, or ask the ledger admin to
+  call `unlock_stake(to)` when the dispute is resolved.
+
+### 13 `NotLocked`
+
+- **Raised by:** `unlock_stake`.
+- **Cause:** The account has no stake lock entry.
+- **Remedy:** Check `stake_lock_until(account)` first; nothing needs clearing
+  when it returns `None`.
+### 14 `InvalidFee`
+
+- **Raised by:** `set_fee(fee_bps, recipient)`.
+- **Cause:** `fee_bps` is greater than `MAX_FEE_BPS = 1_000` (10%). The vault
+  refuses a fee large enough to change what a deposit is really for.
+- **Remedy:** Pass a fee between `0` and `1_000` basis points. `0` turns the
+  fee off.
+
+### 15 `Paused`
+
+- **Raised by:** `deposit`, `withdraw`, `request_withdraw`, `execute_withdraw`.
+- **Cause:** The vault admin has asserted a per-vault pause with `pause`, and
+  freezing this vault rejects every fund-moving call until `unpause` is called.
+  The pause does not touch the coverage ledger or any other vault.
+- **Remedy:** Wait for the admin to call `unpause`, or check
+  `coverage-ledger.is_paused()` / `vault.is_paused()` to tell a paused vault
+  from an under-backed one (`NotCovered`).
+
+### 16 `EmergencyWithdrawalPending`
+
+- **Raised by:** `propose_emergency_withdrawal`.
+- **Cause:** an emergency withdrawal is already scheduled. Only one may be
+  pending, so the withdrawal depositors were told about is the one that runs.
+- **Remedy:** `cancel_emergency_withdrawal` first, or wait for the pending one
+  to execute. `pending_emergency_withdrawal()` shows what is scheduled.
+
+### 17 `NoEmergencyWithdrawal`
+
+- **Raised by:** `execute_emergency_withdrawal`, `cancel_emergency_withdrawal`.
+- **Cause:** nothing is scheduled -- it was never proposed, or it has already
+  executed or been cancelled.
+- **Remedy:** Check `pending_emergency_withdrawal()`, and propose one if the
+  withdrawal is still wanted.
+
+### 18 `EmergencyLocked`
+
+- **Raised by:** `execute_emergency_withdrawal`.
+- **Cause:** the scheduled withdrawal has not served its 48-hour time-lock.
+  The delay is a constant, not a setting, so it cannot be shortened.
+- **Remedy:** Wait until `pending_emergency_withdrawal().unlock_at`.
+
 ## Errors from the asset contract
 
 `covered-vault` moves tokens with the asset's SAC, so these SAC codes can
@@ -458,3 +687,12 @@ every contract:
 - **A footprint or archived-entry failure**: the transaction was built without
   restoring an archived entry it needs. Re-simulate and submit what
   simulation returns. See [SPEC.md](SPEC.md#archival-behaviour).
+
+
+## Errors added by #247, #248, #249
+
+- Ledger: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+  `AlreadyGroupMember = 28`, `NotGroupMember = 29`,
+  `CoverageWindowTooShort = 30`.
+- Vault: `EmergencyWithdrawalPending = 9`, `NoEmergencyWithdrawal = 10`,
+  `EmergencyLocked = 11`.

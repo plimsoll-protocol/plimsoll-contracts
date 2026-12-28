@@ -2,6 +2,51 @@
   "contract": "covered-vault",
   "events": [
     {
+      "name": "reserve_approval_changed",
+      "topics": [
+        "reserve_approval_changed",
+        "<contract>"
+      ],
+      "data": {
+        "approved": "True"
+      }
+    },
+    {
+      "name": "reserve_whitelist_toggled",
+      "topics": [
+        "reserve_whitelist_toggled"
+      ],
+      "data": {
+        "enabled": "True"
+      }
+    },
+    {
+      "name": "paused",
+      "topics": [
+        "paused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "unpaused",
+      "topics": [
+        "unpaused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "fee_set",
+      "topics": [
+        "fee_set",
+        "<account>"
+      ],
+      "data": {
+        "fee_bps": 250
+      }
+    },
+    {
       "name": "deposited",
       "topics": [
         "deposited",
