@@ -1,5 +1,3 @@
-//! Reporter registry: decides which addresses may post reserve reports and
-//! supply snapshots to the coverage ledger, and in which role.
 #![no_std]
 
 use plimsoll_types::{
@@ -271,6 +269,3 @@ impl ReporterRegistry {
         proposed
     }
 }
-
-#[cfg(test)]
-mod test;

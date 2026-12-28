@@ -17,7 +17,7 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
 use plimsoll_types::{AggregationStrategy, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
@@ -54,6 +54,7 @@ struct Fixture {
     ledger_id: Address,
     ledger: CoverageLedgerClient<'static>,
     registry_id: Address,
+    registry: ReporterRegistryClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
@@ -104,6 +105,7 @@ fn setup() -> Fixture {
         ledger_id,
         ledger,
         registry_id,
+        registry,
         sac,
         issuer,
         poster,
@@ -285,16 +287,6 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger
-        .set_asset_tag(&f.sac, &plimsoll_types::AssetTag::Stablecoin);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    let hook = Address::generate(&f.env);
-    f.ledger.set_coverage_hook(&Some(hook));
-    events.extend(take(&f.env, &f.ledger_id));
-    f.ledger.set_coverage_hook(&None);
-    events.extend(take(&f.env, &f.ledger_id));
-
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
         &f.poster,
@@ -335,27 +327,30 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.env.ledger().set_timestamp(T0 + 60);
-    f.ledger.post_reserve_delta(
-        &f.issuer,
-        &f.sac,
-        &(10 * UNIT),
-        &(T0 + 60),
-        &BytesN::from_array(&f.env, &[5; 32]),
-        &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
+    // Dispute bond (#279): a watcher stakes the bond, then forfeits it.
+    f.ledger.set_dispute_bond(&(5 * UNIT));
+    let watcher = Address::generate(&f.env);
+    f.registry.set_reporter(
+        &watcher,
+        &Role::Watcher,
+        &soroban_sdk::String::from_str(&f.env, "watch"),
     );
+    soroban_sdk::token::StellarAssetClient::new(&f.env, &f.sac).mint(&watcher, &(20 * UNIT));
+    f.ledger.dispute_report(&watcher, &f.sac, &T0);
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.set_supply_feed(
-        &f.sac,
-        &soroban_sdk::String::from_str(&f.env, "horizon:USD:GABC"),
-    );
+    f.ledger.resolve_dispute(&f.sac, &T0, &false);
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.clear_supply_feed(&f.sac);
+    // Watcher subscription (#275): pay for a period, then renew after expiry.
+    f.ledger.set_subscription_config(&f.sac, &UNIT, &DAY);
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.set_report_rate_limit(&60);
+    f.ledger.subscribe_watcher(&watcher);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.env.ledger().set_timestamp(T0 + DAY + 1);
+    f.ledger.renew_subscription(&watcher);
     events.extend(take(&f.env, &f.ledger_id));
 
     // The registry address stands in as the token: enabling does not call it,
@@ -369,19 +364,18 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.unpause();
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.set_max_coverage_bps(&20_000u32);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger
-        .set_aggregation_strategy(&f.sac, &AggregationStrategy::Median);
-    events.extend(take(&f.env, &f.ledger_id));
-
-    f.ledger
-        .batch_delist(&soroban_sdk::vec![&f.env, f.sac.clone()]);
-    events.extend(take(&f.env, &f.ledger_id));
-
     let next_admin = Address::generate(&f.env);
     f.ledger.transfer_admin(&next_admin);
+    events.extend(take(&f.env, &f.ledger_id));
+
+    // Every counting reporter retracts first, then the admin delists the asset.
+    f.ledger.retract_reserve(&f.issuer, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.retract_reserve(&f.transcriber, &f.sac);
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.delist_asset(&f.sac);
     events.extend(take(&f.env, &f.ledger_id));
 
     let wasm_hash = f
@@ -407,15 +401,14 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
-        "asset_delisted",
-        "asset_tagged",
-        "coverage_hook_set",
         "supply_posted",
         "reserve_posted",
-        "reserve_delta_posted",
-        "supply_feed_set",
-        "supply_feed_cleared",
-        "report_rate_limit_set",
+        "report_disputed",
+        "dispute_bond_settled",
+        "dispute_resolved",
+        "subscription_config_set",
+        "watcher_subscribed",
+        "subscription_renewed",
         "native_supply_enabled",
         "paused",
         "unpaused",
@@ -459,18 +452,16 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
     );
 
-    let vault_admin = Address::generate(&f.env);
-    let approver = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
-            vault_admin,
+            vault_admin.clone(),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
             DAY,
             Tier::IssuerSigned,
-            approver,
+            vault_admin.clone(),
             50 * UNIT,
         ),
     );
@@ -517,15 +508,6 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     vault.accept_admin();
     events.extend(take(&f.env, &vault_id));
 
-    vault.set_coverage_floor(&10_500u32);
-    events.extend(take(&f.env, &vault_id));
-    vault.sync_at_risk();
-    events.extend(take(&f.env, &vault_id));
-    vault.set_coverage_floor(&9_000u32);
-    events.extend(take(&f.env, &vault_id));
-    vault.sync_at_risk();
-    events.extend(take(&f.env, &vault_id));
-
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "reserve_approval_changed",
@@ -535,7 +517,6 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         "fee_set",
         "fee_charged",
         "deposited",
-        "reserve_snapshot_recorded",
         "withdrawal_queued",
         "withdrawn",
         "vault_admin_proposed",

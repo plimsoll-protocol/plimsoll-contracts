@@ -22,6 +22,7 @@ struct Fixture {
     sac: Address,
     issuer: Address,
     poster: Address,
+    auditor: Address,
     user: Address,
 }
 
@@ -51,6 +52,8 @@ fn setup() -> Fixture {
         &Role::SupplyPoster,
         &String::from_str(&env, "indexer"),
     );
+    let auditor = Address::generate(&env);
+    registry.set_reporter(&auditor, &Role::Auditor, &String::from_str(&env, "auditor"));
 
     let vault_id = env.register(
         CoveredVault,
@@ -70,6 +73,7 @@ fn setup() -> Fixture {
         sac,
         issuer,
         poster,
+        auditor,
         user,
     }
 }

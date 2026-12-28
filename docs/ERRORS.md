@@ -97,85 +97,28 @@ so these errors reach maintainers rather than end users.
   again. Read the current ledger sequence and compare it with the ledger at
   which the `reporter_revoked` event was emitted.
 
-### 21 `AlreadyEndorsed`
+- **Raised by:** `vote_admin`.
+- **Cause:** No admin proposal is open.
+- **Remedy:** Have an active reporter call `propose_admin` first.
 
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The endorser has already endorsed this pending applicant.
-- **Remedy:** Read `endorsements_of(applicant)`; no second endorsement is
-  needed. Withdraw the existing one with `withdraw_endorsement` first if you
-  want to change your vote.
+### 22 `AlreadyVoted`
 
-### 22 `EndorsementNotFound`
+- **Raised by:** `vote_admin`.
+- **Cause:** The voter already voted on the open proposal.
+- **Remedy:** Each reporter may vote once per proposal.
 
-- **Raised by:** `reporter-registry.withdraw_endorsement`.
-- **Cause:** The caller has no stored endorsement for that applicant.
-- **Remedy:** Check `endorsements_of(applicant)` first; only withdraw an
-  endorsement you gave.
+### 23 `AdminProposalExists`
 
-### 23 `TooManyEndorsements`
+- **Raised by:** `propose_admin`.
+- **Cause:** A proposal is already open. Only one admin proposal may be open at
+  a time.
+- **Remedy:** Vote on or resolve the open proposal before proposing another.
 
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The applicant already has the maximum of 16 valid endorsements.
-- **Remedy:** No more endorsements are needed. Ask an existing endorser to
-  withdraw one before adding another.
+### 24 `InvalidCandidate`
 
-### 24 `InsufficientEndorsements`
-
-- **Raised by:** `reporter-registry.confirm_registration`.
-- **Cause:** The endorsement threshold is greater than zero and the applicant
-  has fewer valid endorsements than the threshold.
-- **Remedy:** Wait for enough registered reporters to call `endorse`, then
-  confirm again before the registration window expires.
-
-### 25 `SelfEndorsement`
-
-- **Raised by:** `reporter-registry.endorse`.
-- **Cause:** The endorser and applicant are the same address.
-- **Remedy:** Have a different registered reporter endorse the applicant.
-
-### 26 `InvalidInactivityPolicy`
-
-- **Raised by:** `set_inactivity_policy(threshold_secs, warning_secs)`.
-- **Cause:** `warning_secs` is greater than `threshold_secs`, so the warning
-  window would start before the reporter could ever be active. A threshold of
-  `0` disables inactivity tracking and requires `warning_secs = 0`.
-- **Remedy:** Pass `warning_secs <= threshold_secs`. Use `0, 0` to disable the
-  policy, or a warning lead time shorter than or equal to the suspension
-  threshold.
-
-### 27 `NotWhitelisted`
-
-- **Raised by:** `set_reporter(reporter, role, name)` while whitelist mode is
-  on, and `unwhitelist_reporter(reporter)`.
-- **Cause:** On `set_reporter`, the address is not already registered and is
-  not on the whitelist. On `unwhitelist_reporter`, the address has no
-  whitelist entry.
-- **Remedy:** On registration, ask a maintainer to call
-  `whitelist_reporter(reporter)` first. On removal, check
-  `is_whitelisted(reporter)` before calling.
-
-### 6 `InvalidStakeAmount`
-
-- **Raised by:** `delegate_stake`, `withdraw_delegated_stake`.
-- **Cause:** `amount` is zero or negative, or adding it to the reporter's
-  total stake would overflow `i128`.
-- **Remedy:** Use a positive amount that fits in the reporter's remaining
-  stake headroom.
-
-### 5 `InsufficientStake`
-
-- **Raised by:** `withdraw_delegated_stake`.
-- **Cause:** `amount` is more than this delegator locked for this reporter.
-- **Remedy:** Read `delegated_stake_of(reporter, delegator)` and withdraw at
-  most that amount.
-### 28 `ReporterBanned`
-
-- **Raised by:** `set_reporter(reporter, role, name)`.
-- **Cause:** `reporter` is on the ban list. A ban is permanent:
-  `ban_reporter` records it and there is no call that removes it.
-- **Remedy:** Nobody can register that address again. Use a different
-  address, and check `is_banned(reporter)` before asking an admin to register
-  one.
+- **Raised by:** `propose_admin`.
+- **Cause:** The candidate is already the current admin.
+- **Remedy:** Propose a different address.
 
 ## LedgerError
 

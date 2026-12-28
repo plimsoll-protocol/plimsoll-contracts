@@ -97,59 +97,71 @@
       }
     },
     {
-      "name": "reserve_posted",
+      "name": "report_disputed",
       "topics": [
-        "reserve_posted",
+        "report_disputed",
         "<contract>",
-        2
+        1700000000
       ],
       "data": {
-        "amount": 10100000000,
-        "as_of": 1700000060,
-        "doc_hash": "<bytes32>",
-        "doc_uri": "<string>",
-        "reporter": "<account>"
+        "bond": 50000000,
+        "disputer": "<account>",
+        "hold_until_ledger": 18280
       }
     },
     {
-      "name": "reserve_delta_posted",
+      "name": "dispute_bond_settled",
       "topics": [
-        "reserve_delta_posted",
+        "dispute_bond_settled",
         "<contract>",
-        2
+        1700000000
       ],
       "data": {
-        "amount_after": 10100000000,
-        "as_of": 1700000060,
-        "delta": 100000000,
-        "reporter": "<account>"
+        "amount": 50000000,
+        "disputer": "<account>",
+        "refunded": "False"
       }
     },
     {
-      "name": "supply_feed_set",
+      "name": "dispute_resolved",
       "topics": [
-        "supply_feed_set",
-        "<contract>"
-      ],
-      "data": {
-        "feed_key": "<string>"
-      }
-    },
-    {
-      "name": "supply_feed_cleared",
-      "topics": [
-        "supply_feed_cleared",
-        "<contract>"
+        "dispute_resolved",
+        "<contract>",
+        1700000000
       ],
       "data": {}
     },
     {
-      "name": "report_rate_limit_set",
+      "name": "subscription_config_set",
       "topics": [
-        "report_rate_limit_set"
+        "subscription_config_set"
       ],
       "data": {
-        "rate_limit_seconds": 60
+        "fee": 10000000,
+        "period": 86400,
+        "token": "<contract>"
+      }
+    },
+    {
+      "name": "watcher_subscribed",
+      "topics": [
+        "watcher_subscribed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700086400,
+        "fee": 10000000
+      }
+    },
+    {
+      "name": "subscription_renewed",
+      "topics": [
+        "subscription_renewed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700172801,
+        "fee": 10000000
       }
     },
     {
@@ -179,33 +191,6 @@
       "data": {
         "by": "<account>"
       }
-    },
-    {
-      "name": "max_coverage_bps_updated",
-      "topics": [
-        "max_coverage_bps_updated"
-      ],
-      "data": {
-        "max_coverage_bps": 20000
-      }
-    },
-    {
-      "name": "aggregation_strategy_set",
-      "topics": [
-        "aggregation_strategy_set",
-        "<contract>"
-      ],
-      "data": {
-        "strategy": 1
-      }
-    },
-    {
-      "name": "asset_delisted",
-      "topics": [
-        "asset_delisted",
-        "<contract>"
-      ],
-      "data": {}
     },
     {
       "name": "admin_transferred",

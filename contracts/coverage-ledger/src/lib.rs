@@ -2,6 +2,8 @@
 //! for Stellar-issued assets, and answers "is this asset covered?" for any
 //! contract that asks.
 #![no_std]
+// Reserve posts take the asset, figure, evidence and optional Merkle root.
+#![allow(clippy::too_many_arguments)]
 
 mod pagination;
 
@@ -215,6 +217,34 @@ pub struct UpgradeCancelled {
 
 #[contract]
 pub struct CoverageLedger;
+
+fn list_one(env: &Env, sac: Address) -> AssetRecord {
+    if sac.executable() != Some(Executable::StellarAsset) {
+        panic_with_error!(env, LedgerError::NotAStellarAsset);
+    }
+    let key = DataKey::Asset(sac.clone());
+    if env.storage().persistent().has(&key) {
+        panic_with_error!(env, LedgerError::AlreadyListed);
+    }
+    let name = token::TokenClient::new(env, &sac).name();
+    let (code, issuer) = match parse_sac_name(env, &name) {
+        Some(parts) => parts,
+        None => panic_with_error!(env, LedgerError::NotAStellarAsset),
+    };
+    let record = AssetRecord {
+        sac: sac.clone(),
+        code: code.clone(),
+        issuer: issuer.clone(),
+        listed_at: env.ledger().timestamp(),
+    };
+    write_persistent(env, &key, &record);
+    let mut index = assets(env);
+    index.push_back(sac.clone());
+    write_persistent(env, &DataKey::Assets, &index);
+    bump_instance(env);
+    AssetListed { sac, code, issuer }.publish(env);
+    record
+}
 
 fn admin(env: &Env) -> Address {
     env.storage()
@@ -649,6 +679,10 @@ impl CoverageLedger {
         tier
     }
 
+    /// Return the asset record for `sac`, or `None` if not listed.
+    ///
+    /// # Arguments
+    /// * `sac` - the asset to look up
     pub fn get_asset(env: Env, sac: Address) -> Option<AssetRecord> {
         read_persistent(&env, &DataKey::Asset(sac))
     }

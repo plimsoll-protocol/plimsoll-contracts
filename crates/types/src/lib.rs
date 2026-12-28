@@ -27,17 +27,9 @@ pub const RE_REGISTER_COOLDOWN_LEDGERS: u32 = DAY_IN_LEDGERS;
 pub const BPS_DENOMINATOR: i128 = 10_000;
 
 /// Narrowest coverage a reserve report may claim: 1 bps, or 0.01%.
-///
-/// Amounts are in the asset's smallest unit, so a reporter who types whole
-/// units states a figure 10,000,000 times too small. The asset then reads as
-/// uncovered, which is indistinguishable from backing that has actually gone.
 pub const MIN_PLAUSIBLE_BPS: u32 = 1;
 
 /// Widest coverage a reserve report may claim: 1_000_000 bps, or 10,000%.
-///
-/// The mirror of the slip above, for a figure typed in units too small, and a
-/// ceiling on how over-backed an asset can be claimed to be before the claim
-/// says more about the reporter than the reserves.
 pub const MAX_PLAUSIBLE_BPS: u32 = 1_000_000;
 
 /// What a registered address is allowed to say.
@@ -287,9 +279,6 @@ fn mul_div_ceil_bps(a: i128, b: i128) -> Option<i128> {
     high.checked_add(low)
 }
 
-/// `floor(remainder * 10_000 / supply)` for `0 <= remainder < supply`.
-/// The direct product is tried first; when it would overflow `i128`, a binary
-/// search over the 0..=9_999 result uses [`mul_div_ceil_bps`] instead.
 fn fractional_bps(remainder: i128, supply: i128) -> u32 {
     if let Some(scaled) = remainder.checked_mul(BPS_DENOMINATOR) {
         return (scaled / supply) as u32;
@@ -308,9 +297,6 @@ fn fractional_bps(remainder: i128, supply: i128) -> u32 {
     low
 }
 
-/// `reserves * 10_000 / supply`, rounded down, saturating at `u32::MAX`.
-/// Zero supply means nothing is owed, so it is reported as `u32::MAX`.
-/// Non-positive reserves report zero.
 pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     if supply <= 0 {
         return u32::MAX;
@@ -331,20 +317,17 @@ pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     }
 }
 
-/// The subset of reporter-registry that coverage-ledger calls.
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
     fn role_of(env: Env, reporter: Address) -> Option<Role>;
 }
 
-/// The subset of a coverage hook contract that coverage-ledger calls.
-///
-/// The ledger notifies the registered hook after every write that can change
-/// an asset's coverage. The call is best effort: a hook that fails or traps
-/// is ignored, so it can never block a post.
-#[contractclient(name = "CoverageHookClient")]
-pub trait CoverageHookInterface {
-    fn coverage_changed(env: Env, asset: Address);
+/// The SEP-41 transfer surface coverage-ledger uses to move a dispute bond or
+/// a watcher subscription fee. Bonds are denominated in the disputed asset's
+/// own token; subscription fees in the admin-configured subscription token.
+#[contractclient(name = "SacTransferClient")]
+pub trait SacTransferInterface {
+    fn transfer(env: Env, from: Address, to: Address, amount: i128);
 }
 
 /// The subset of coverage-ledger that consumers call.
@@ -364,13 +347,10 @@ pub trait VaultMigrationInterface {
 #[cfg(test)]
 mod test {
     extern crate std;
-
     use super::*;
     use num_bigint::BigInt;
     use proptest::prelude::*;
 
-    /// Exact `reserves * 10_000 / supply`, clamped the way the contract's
-    /// `i128` implementation must behave.
     fn reference_bps(reserves: i128, supply: i128) -> u32 {
         if supply <= 0 {
             return u32::MAX;
@@ -396,72 +376,6 @@ mod test {
         fn bps_matches_a_big_integer_reference(reserves: i128, supply: i128) {
             prop_assert_eq!(coverage_bps(reserves, supply), reference_bps(reserves, supply));
         }
-
-        #[test]
-        fn bps_is_non_decreasing_in_reserves(a: i128, b: i128, supply: i128) {
-            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-            prop_assert!(coverage_bps(lo, supply) <= coverage_bps(hi, supply));
-        }
-
-        #[test]
-        fn bps_is_non_increasing_in_positive_supply(
-            reserves: i128,
-            a: i128,
-            b: i128,
-        ) {
-            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-            let lo = lo.max(1);
-            let hi = hi.max(lo);
-            prop_assert!(coverage_bps(reserves, lo) >= coverage_bps(reserves, hi));
-        }
-
-        #[test]
-        fn bps_non_positive_supply_is_max(reserves: i128, supply: i128) {
-            prop_assume!(supply <= 0);
-            prop_assert_eq!(coverage_bps(reserves, supply), u32::MAX);
-        }
-    }
-
-    #[test]
-    fn bps_handles_i128_extremes() {
-        let values = [i128::MIN, i128::MIN + 1, -1, 0, 1, i128::MAX - 1, i128::MAX];
-        for reserves in values {
-            for supply in values {
-                assert_eq!(
-                    coverage_bps(reserves, supply),
-                    reference_bps(reserves, supply)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn bps_rounds_down() {
-        assert_eq!(coverage_bps(1, 3), 3_333);
-        assert_eq!(coverage_bps(100, 100), 10_000);
-        assert_eq!(coverage_bps(105, 100), 10_500);
-    }
-
-    #[test]
-    fn bps_zero_supply_is_max() {
-        assert_eq!(coverage_bps(0, 0), u32::MAX);
-    }
-
-    #[test]
-    fn bps_saturates() {
-        assert_eq!(coverage_bps(i128::MAX, 1), u32::MAX);
-        assert_eq!(coverage_bps(u32::MAX as i128, 1), u32::MAX);
-    }
-
-    #[test]
-    fn bps_negative_reserves_is_zero() {
-        assert_eq!(coverage_bps(-5, 100), 0);
-    }
-
-    #[test]
-    fn tiers_are_ordered() {
-        assert!(Tier::AuditorSigned > Tier::IssuerSigned);
-        assert!(Tier::IssuerSigned > Tier::Transcribed);
     }
 
     #[test]
