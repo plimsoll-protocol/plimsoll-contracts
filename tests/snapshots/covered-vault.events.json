@@ -2,25 +2,58 @@
   "contract": "covered-vault",
   "events": [
     {
+      "name": "reserve_approval_changed",
+      "topics": [
+        "reserve_approval_changed",
+        "<contract>"
+      ],
+      "data": {
+        "approved": "True"
+      }
+    },
+    {
+      "name": "reserve_whitelist_toggled",
+      "topics": [
+        "reserve_whitelist_toggled"
+      ],
+      "data": {
+        "enabled": "True"
+      }
+    },
+    {
+      "name": "paused",
+      "topics": [
+        "paused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "unpaused",
+      "topics": [
+        "unpaused",
+        "<account>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "fee_set",
+      "topics": [
+        "fee_set",
+        "<account>"
+      ],
+      "data": {
+        "fee_bps": 250
+      }
+    },
+    {
       "name": "deposited",
       "topics": [
         "deposited",
         "<account>"
       ],
       "data": {
-        "amount": 400000000,
-        "balance_after": 400000000
-      }
-    },
-    {
-      "name": "withdrawal_queued",
-      "topics": [
-        "withdrawal_queued",
-        "<account>"
-      ],
-      "data": {
-        "amount": 100000000,
-        "available_at": 1700000000
+        "amount": 400000000
       }
     },
     {
@@ -31,7 +64,53 @@
       ],
       "data": {
         "amount": 100000000,
-        "balance_after": 300000000
+        "balance_after": 290000000
+      }
+    },
+    {
+      "name": "reserve_snapshot_recorded",
+      "topics": [
+        "reserve_snapshot_recorded",
+        "<contract>"
+      ],
+      "data": {
+        "ledger": 1000,
+        "total_reserves": 290000000
+      }
+    },
+    {
+      "name": "thresholds_updated",
+      "topics": [
+        "thresholds_updated"
+      ],
+      "data": {
+        "new_max_age": 86400,
+        "new_min_bps": 9000,
+        "new_min_tier": 2,
+        "old_max_age": 86400,
+        "old_min_bps": 10000,
+        "old_min_tier": 2
+      }
+    },
+    {
+      "name": "slash_config_set",
+      "topics": [
+        "slash_config_set"
+      ],
+      "data": {
+        "slash_bps": 2500
+      }
+    },
+    {
+      "name": "reporter_slashed",
+      "topics": [
+        "reporter_slashed",
+        "<account>",
+        "<bytes32>"
+      ],
+      "data": {
+        "amount": 250,
+        "remaining_stake": 750
       }
     },
     {
@@ -50,6 +129,46 @@
         "<account>"
       ],
       "data": {}
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
+      "data": {
+        "new_floor_bps": 10500,
+        "old_floor_bps": 10000
+      }
+    },
+    {
+      "name": "asset_at_risk",
+      "topics": [
+        "asset_at_risk",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000
+      }
+    },
+    {
+      "name": "coverage_floor_updated",
+      "topics": [
+        "coverage_floor_updated"
+      ],
+      "data": {
+        "new_floor_bps": 9000,
+        "old_floor_bps": 10500
+      }
+    },
+    {
+      "name": "asset_recovered",
+      "topics": [
+        "asset_recovered",
+        "<contract>"
+      ],
+      "data": {
+        "bps": 10000
+      }
     }
   ]
 }

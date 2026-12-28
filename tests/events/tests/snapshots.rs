@@ -17,9 +17,9 @@
 //! ```
 extern crate std;
 
-use coverage_ledger::{CoverageLedger, CoverageLedgerClient};
+use coverage_ledger::{CoverageLedger, CoverageLedgerClient, CHALLENGE_WINDOW_SECS};
 use covered_vault::{CoveredVault, CoveredVaultClient};
-use plimsoll_types::{Role, Tier};
+use plimsoll_types::{ReportPost, Role, Tier};
 use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
@@ -54,6 +54,7 @@ struct Fixture {
     ledger_id: Address,
     ledger: CoverageLedgerClient<'static>,
     registry_id: Address,
+    registry: ReporterRegistryClient<'static>,
     sac: Address,
     issuer: Address,
     poster: Address,
@@ -104,6 +105,7 @@ fn setup() -> Fixture {
         ledger_id,
         ledger,
         registry_id,
+        registry,
         sac,
         issuer,
         poster,
@@ -282,7 +284,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let f = setup();
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
 
-    f.ledger.list_asset(&f.sac);
+    f.ledger.list_asset(&f.sac, &None);
     events.extend(take(&f.env, &f.ledger_id));
 
     let sequence = f.env.ledger().sequence();
@@ -305,13 +307,30 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     );
     events.extend(take(&f.env, &f.ledger_id));
 
-    f.ledger.post_reserve(
+    f.ledger.batch_post_report(
+        &f.auditor,
+        &soroban_sdk::vec![
+            &f.env,
+            ReportPost {
+                sac: f.sac.clone(),
+                amount: 990 * UNIT,
+                as_of: T0,
+                doc_hash: BytesN::from_array(&f.env, &[3; 32]),
+                doc_uri: soroban_sdk::String::from_str(
+                    &f.env,
+                    "https://auditor.example/report.pdf",
+                ),
+            },
+        ],
+    );
+    events.extend(take(&f.env, &f.ledger_id));
+
+    f.ledger.amend_report(
         &f.auditor,
         &f.sac,
-        &(990 * UNIT),
-        &T0,
-        &BytesN::from_array(&f.env, &[3; 32]),
-        &soroban_sdk::String::from_str(&f.env, "https://auditor.example/report.pdf"),
+        &(985 * UNIT),
+        &BytesN::from_array(&f.env, &[5; 32]),
+        &soroban_sdk::String::from_str(&f.env, "https://auditor.example/amended.pdf"),
     );
     events.extend(take(&f.env, &f.ledger_id));
 
@@ -357,11 +376,17 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     for expected in [
         "asset_listed",
         "asset_delisted",
+        "asset_frozen",
+        "asset_unfrozen",
+        "asset_coverage_window_set",
+        "asset_coverage_window_cleared",
         "supply_posted",
         "reserve_posted",
+        "reserve_amended",
         "native_supply_enabled",
         "paused",
         "unpaused",
+        "aggregation_strategy_set",
         "admin_transferred",
         "upgrade_proposed",
         "upgrade_cancelled",
@@ -412,6 +437,7 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
     let user = Address::generate(&f.env);
+    let treasury = Address::generate(&f.env);
     soroban_sdk::token::StellarAssetClient::new(&f.env, &f.sac).mint(&user, &(100 * UNIT));
 
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
@@ -429,11 +455,23 @@ fn covered_vault_event_schema_matches_the_snapshot() {
 
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
+        "reserve_approval_changed",
+        "reserve_whitelist_toggled",
+        "paused",
+        "unpaused",
+        "fee_set",
+        "fee_charged",
         "deposited",
         "withdrawal_queued",
         "withdrawn",
+        "thresholds_updated",
+        "slash_config_set",
+        "reporter_slashed",
         "vault_admin_proposed",
         "vault_admin_transferred",
+        "coverage_floor_updated",
+        "asset_at_risk",
+        "asset_recovered",
     ] {
         assert!(names.contains(&expected), "missing {expected}: {names:?}");
     }

@@ -49,7 +49,7 @@ fn setup_with(min_bps: u32, max_age: u64, min_tier: Tier) -> Fixture {
     let handle = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let sac = handle.address();
     let issuer = handle.issuer().address();
-    ledger.list_asset(&sac);
+    ledger.list_asset(&sac, &None);
 
     let poster = Address::generate(&env);
     let auditor = Address::generate(&env);
@@ -245,15 +245,15 @@ fn report_freshness_uses_as_of_not_post_time() {
 }
 
 #[test]
-fn snapshot_freshness_uses_post_time_within_the_ledger_age_bound() {
+fn snapshot_freshness_uses_post_time_not_its_ledger() {
     let f = setup();
     advance(&f.env, 3 * DAY);
-    // At the maximum accepted ledger lag, a newly posted snapshot is fresh.
-    let oldest_accepted = f.env.ledger().sequence() - MAX_SUPPLY_LEDGER_AGE;
-    f.supply_at(1_000 * UNIT, oldest_accepted);
+    // Computed at a ledger two days back, but posted just now: fresh.
+    let two_days_ago = f.env.ledger().sequence() - (2 * DAY / 5) as u32;
+    f.supply_at(1_000 * UNIT, two_days_ago);
     f.reserve(&f.issuer, 1_000 * UNIT, f.now());
     assert!(f.gate.is_open());
-    // A day and a second later the snapshot is stale based on its post time.
+    // A day and a second later the snapshot is stale, whatever its ledger.
     advance(&f.env, DAY + 1);
     f.reserve(&f.issuer, 1_000 * UNIT, f.now());
     assert!(!f.gate.is_open());

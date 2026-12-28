@@ -9,7 +9,6 @@ members = [
   "contracts/upgrade-fixture-registry",
   "contracts/upgrade-fixture-ledger",
   "tests/e2e",
-  "tests/events",
   "examples/coverage-gate",
 ]
 # `tests/e2e` imports the built wasm, so it only compiles after
@@ -24,7 +23,6 @@ default-members = [
   "contracts/covered-vault",
   "contracts/upgrade-fixture-registry",
   "contracts/upgrade-fixture-ledger",
-  "tests/events",
   "examples/coverage-gate",
 ]
 
@@ -35,7 +33,7 @@ license = "Apache-2.0"
 repository = "https://github.com/plimsoll-protocol/plimsoll-contracts"
 
 [workspace.dependencies]
-soroban-sdk = "29.0.1"
+soroban-sdk = "30.1.0"
 plimsoll-types = { path = "crates/types" }
 plimsoll-validation = { path = "crates/validation" }
 

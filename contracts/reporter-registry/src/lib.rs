@@ -39,14 +39,15 @@ contractmeta!(
 #[derive(Clone)]
 pub(crate) enum DataKey {
     Admin,
-    StakeAsset,
-    MinStakeStroops,
     Reporter(Address),
     ReporterIndex,
     Expiry(Address),
     ReporterDisplayName(Address),
     Metadata(Address),
+    /// SHA-256 of the metadata document a reporter pins on IPFS.
+    MetadataHash(Address),
     Stake(Address),
+    PendingReporter(Address),
     PendingUpgrade,
     AccessRole(Address),
     MaxReporters,
@@ -143,45 +144,19 @@ pub struct ReporterSet {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationProposed {
-    #[topic]
-    pub reporter: Address,
-    pub role: Role,
-    pub name: String,
-    pub expires_at_ledger: u32,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationConfirmed {
-    #[topic]
-    pub reporter: Address,
-    pub role: Role,
-    pub name: String,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterRegistrationExpired {
-    #[topic]
-    pub reporter: Address,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReporterMetadataUpdated {
-    #[topic]
-    pub reporter: Address,
-    pub name: Option<Symbol>,
-    pub website_uri: Option<String>,
-    pub contact_hash: Option<Bytes>,
-}
-
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterRevoked {
     #[topic]
     pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterIdentityTransferred {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub stake: i128,
 }
 
 #[contractevent]
@@ -199,6 +174,24 @@ pub struct StakeChanged {
     pub reporter: Address,
     pub old_stake: i128,
     pub new_stake: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptMinted {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptBurned {
+    #[topic]
+    pub reporter: Address,
+    pub amount: i128,
+    pub balance: i128,
 }
 
 #[contractevent]
@@ -232,11 +225,23 @@ pub struct LedgerSet {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScoreDecayUpdated {
+    pub decay_ledgers: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReputationChanged {
     #[topic]
     pub reporter: Address,
     pub old_score: i32,
     pub new_score: i32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScoreDecayUpdated {
+    pub decay_ledgers: u32,
 }
 
 #[contractevent]
@@ -299,6 +304,23 @@ pub struct ReportRejected {
     pub dispute_count: u32,
 }
 
+/// Published when an admin temporarily locks a registered reporter.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterSuspended {
+    #[topic]
+    pub reporter: Address,
+    pub until: u64,
+}
+
+/// Published when an admin lifts a reporter's suspension early.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterUnsuspended {
+    #[topic]
+    pub reporter: Address,
+}
+
 #[contract]
 pub struct ReporterRegistry;
 
@@ -306,7 +328,7 @@ pub(crate) fn admin(env: &Env) -> Address {
     env.storage()
         .instance()
         .get(&DataKey::Admin)
-        .unwrap_or_else(|| unreachable!("admin is set in the constructor"))
+        .expect("admin is set in the constructor")
 }
 
 pub(crate) fn bump_instance(env: &Env) {
@@ -410,6 +432,15 @@ pub(crate) fn configured_max_reporters(env: &Env) -> u32 {
         .unwrap_or(DEFAULT_MAX_REPORTERS_PER_ASSET)
 }
 
+/// Seconds a newly registered reporter must wait before posting reserve
+/// reports. Absent means 0: probation is off until an admin enables it.
+pub(crate) fn configured_probation_period(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ProbationPeriod)
+        .unwrap_or(0)
+}
+
 fn require_registered(env: &Env, reporter: &Address) {
     if !env
         .storage()
@@ -479,6 +510,21 @@ fn remove_from_category(env: &Env, tag: &Symbol, reporter: &Address) {
 /// Add a reporter, or change an existing reporter's role and name.
 fn write_reporter(env: &Env, reporter: &Address, role: Role, name: &String) {
     let key = DataKey::Reporter(reporter.clone());
+    // Whitelist mode gates new registrations only: an existing reporter's
+    // role or name can still be corrected. Gating here rather than in
+    // `set_reporter` keeps `batch_register` from registering past the
+    // whitelist, since both write through this function.
+    if !env.storage().persistent().has(&key)
+        && whitelist_mode_enabled(env)
+        && !is_whitelisted_inner(env, reporter)
+    {
+        panic_with_error!(env, RegistryError::NotWhitelisted);
+    }
+    // A ban outranks the whitelist and applies to an existing entry too: a
+    // banned address must not keep a registration by being updated.
+    if banned(env, reporter) {
+        panic_with_error!(env, RegistryError::ReporterBanned);
+    }
     let added_at = env
         .storage()
         .persistent()
@@ -597,6 +643,7 @@ impl ReporterRegistry {
         admin(&env).require_auth();
         check(&env, validate_name(&name));
         write_reporter(&env, &reporter, role, &name);
+        index_add(&env, &reporter);
         bump_instance(&env);
     }
 
@@ -610,6 +657,7 @@ impl ReporterRegistry {
         }
         for entry in reporters.iter() {
             write_reporter(&env, &entry.reporter, entry.role, &entry.name);
+            index_add(&env, &entry.reporter);
         }
         bump_instance(&env);
     }
@@ -626,6 +674,9 @@ impl ReporterRegistry {
         check(&env, validate_name(&name));
         if confirm_window_ledgers == 0 {
             panic_with_error!(&env, RegistryError::InvalidConfirmWindow);
+        }
+        if !meets_minimum_stake(&env, &reporter) {
+            panic_with_error!(&env, RegistryError::InsufficientStake);
         }
         let expires_at_ledger = env
             .ledger()
@@ -1035,5 +1086,9 @@ impl ReporterRegistry {
     }
 }
 
+#[cfg(test)]
+mod slash_test;
+#[cfg(test)]
+mod suspension_test;
 #[cfg(test)]
 mod test;

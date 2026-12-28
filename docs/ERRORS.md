@@ -20,31 +20,15 @@ that raised it.** The three contracts number their errors independently, so
 When a contract calls another and the callee fails, the callee's error is the
 one that comes back. In practice:
 
-- `covered-vault.deposit` and `execute_withdraw` move tokens through the asset's
+- `covered-vault.deposit` and `withdraw` move tokens through the asset's
   Stellar Asset Contract (SAC). If the transfer fails, the caller sees the
   **SAC's** error code, not a vault code. See
   [Errors from the asset contract](#errors-from-the-asset-contract).
-- `coverage-ledger` calls `reporter-registry.role_of` and
-  `has_minimum_stake`, and the SAC's `name` and `balance`. On a correctly
-  configured deployment these calls succeed; an insufficient balance returns
-  the ledger's `InsufficientStake` error.
-- `coverage-ledger.is_covered` and `coverage` never fail. Every reason an
-  asset might not qualify comes back as `false` or `None`.
-
 - `coverage-ledger` calls `reporter-registry.role_of` and the SAC's `name`,
   but neither can fail on a valid deployment, so a ledger call only ever
   fails with a ledger code.
-- `coverage-ledger` calls `reporter-registry.role_of`,
-  `reporter-registry.max_reporters` and the SAC's `name`, but none of them can
-  fail on a valid deployment, so a ledger call only ever fails with a ledger
-  code. (A ledger upgraded ahead of its registry is not a valid deployment:
-  see [SPEC.md](SPEC.md#upgrading-a-v01-deployment).)
-- `coverage-ledger.is_covered` fails only with `Paused`, and only while an
-  admin has paused the ledger. Every other reason an asset might not qualify
-  comes back as `false`. `coverage` never fails; it returns `None`.
-- `covered-vault.deposit` propagates the ledger's `Paused` error unchanged
-  when the ledger is paused, so a pause is distinguishable from
-  `NotCovered`.
+- `coverage-ledger.is_covered` and `coverage` never fail. Every reason an
+  asset might not qualify comes back as `false` or `None`.
 
 ### Numbers are never reused or renumbered
 
@@ -56,34 +40,9 @@ So a variant's number is fixed for good once it ships:
   anything else.
 - No existing variant is renumbered, whatever the reason.
 
-[AGENTS.md](../AGENTS.md) makes this a rule for every change. The end-to-end
-test in [tests/e2e](../tests/e2e/tests/scenario.rs) asserts several codes as
-literal numbers, and CI runs [scripts/check_error_codes.py](../scripts/check_error_codes.py),
-which compares every `#[contracterror]` enum with the base branch and fails on a
-renumbering, a removal or a new variant that is not appended after the last
-one. Run it yourself before pushing:
-
-```bash
-python3 scripts/check_error_codes.py --base origin/main
-```
-
-### Every code has a test
-
-`cargo test` covers behaviour; a second check covers the list itself.
-[`scripts/check_error_coverage.py`](../scripts/check_error_coverage.py) (the
-**Error-code coverage** step in CI, or `python3
-scripts/check_error_coverage.py` locally) reads every `#[contracterror]` enum
-under `contracts/` and `examples/` and fails if some variant is named by no
-test file in its package. It prints a per-enum covered count and every
-uncovered `Type::Variant` with its number, so the failing output is the to-do
-list. It also fails on a duplicate error number in one enum, because the
-number is what the indexer decodes.
-
-A code that genuinely cannot be reached from a test is listed with its reason
-in `INTENTIONALLY_UNTESTED` at the top of that script. The check fails when a
-listed entry has gone stale (the variant is gone, or a test now covers it), so
-the list cannot be used to paper over a missing test. There are no such
-entries today: every code below is covered.
+[AGENTS.md](../AGENTS.md) makes this a rule for every change, and the
+end-to-end test in [tests/e2e](../tests/e2e/tests/scenario.rs) asserts several
+codes as literal numbers, so a renumbering fails CI.
 
 ## Quick lookup
 
@@ -91,58 +50,25 @@ entries today: every code below is covered.
 | ---: | --- | --- | --- |
 | 1 | [`ReporterNotFound`](#1-reporternotfound) | [`NotAStellarAsset`](#1-notastellarasset) | [`InvalidAmount`](#1-invalidamount) |
 | 2 | [`InvalidName`](#2-invalidname) | [`AlreadyListed`](#2-alreadylisted) | [`NotCovered`](#2-notcovered) |
-| 3 | | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | | | [`InvalidThreshold`](#4-invalidthreshold) |
-| 4 | | [`NotSupplyPoster`](#4-notsupplyposter) | |
-| 5 | [`InsufficientStake`](#5-insufficientstake) | [`NotReporter`](#5-notreporter) | |
-| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`ReporterAlreadyRegistered`](#7-reporteralreadyregistered) | [`FutureLedger`](#7-futureledger) | |
-
 | 3 | `UpgradeNotProposed` | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`NoPendingAdmin`](#4-nopendingadmin) |
-| 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | |
-| 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`InvalidMaxReporters`](#8-invalidmaxreporters) | [`StaleLedger`](#8-staleledger) | |
-| 9 | [`EmptyBatch`](#9-emptybatch) | [`FutureTimestamp`](#9-futuretimestamp) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
-| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidDelay`](#4-invaliddelay) |
-| 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | [`NoPendingWithdrawal`](#5-nopendingwithdrawal) |
-| 6 | | [`InvalidAmount`](#6-invalidamount) | [`WithdrawalDelayNotElapsed`](#6-withdrawaldelaynotelapsed) |
+| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`Migrated`](#4-migrated) |
+| 5 | [`CooldownActive`](#5-cooldownactive) | [`NotReporter`](#5-notreporter) | [`InvalidMigration`](#5-invalidmigration) |
+| 6 | | [`InvalidAmount`](#6-invalidamount) | |
 | 7 | | [`FutureLedger`](#7-futureledger) | |
 | 8 | | [`StaleLedger`](#8-staleledger) | |
-| 6 | [`InvalidConfirmWindow`](#6-invalidconfirmwindow) | [`InvalidAmount`](#6-invalidamount) | |
-| 7 | [`PendingRegistrationNotFound`](#7-pendingregistrationnotfound) | [`FutureLedger`](#7-futureledger) | |
-| 8 | [`RegistrationExpired`](#8-registrationexpired) | [`StaleLedger`](#8-staleledger) | |
 | 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
 | 10 | | [`StaleReport`](#10-stalereport) | |
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
 | 12 | | [`ImplausibleAmount`](#12-implausibleamount) | |
 | 13 | | [`TooManyReporters`](#13-toomanyreporters) | |
-| 16 | | [`InsufficientStake`](#16-insufficientstake) | |
-
-| 14 | | [`UpgradeNotProposed`](#14-upgradenotproposed) | |
-| 15 | | [`UpgradeDelayNotElapsed`](#15-upgradedelaynotelapsed) | |
-| 16 | | [`SelfAlias`](#16-selfalias) | |
-| 17 | | [`Paused`](#17-paused) | |
-| 18 | | [`LedgerTooOld`](#18-ledgertooold) | |
-| 19 | | [`NoReportToRetract`](#19-noreporttoretract) | |
-| 20 | | [`TooManyReportersPerAsset`](#20-toomanyreportersperasset) | |
-| 20 | | [`UriTooShort`](#20-uritoshort) | |
+| 14 | | `UpgradeNotProposed` | |
+| 15 | | `UpgradeDelayNotElapsed` | |
+| 16 | | [`NoCoverage`](#16-nocoverage) | |
 
 ## RegistryError
 
-Raised by `reporter-registry`. These errors can be returned by admin
-configuration or reporter self-registration.
-
-Raised by `reporter-registry`. The role and upgrade errors are admin-only, so
-they reach maintainers rather than end users; `InvalidMetadata` is raised to a
-registered reporter updating their own entry.
-Raised by `reporter-registry`. The role, upgrade, stake, cap and batch errors
-are admin-only, so they reach maintainers rather than end users;
-`InvalidMetadata` is raised to a registered reporter updating their own entry.
+Raised by `reporter-registry`. Every function that can fail is admin-only,
+so these errors reach maintainers rather than end users.
 
 ### 1 `ReporterNotFound`
 
@@ -155,16 +81,11 @@ are admin-only, so they reach maintainers rather than end users;
 
 ### 2 `InvalidName`
 
-- **Raised by:** `set_reporter(reporter, role, name)` and
-  `register_reporter(reporter, name)`.
-- **Raised by:** `set_reporter(reporter, role, name)`,
-  `batch_register(reporters)`.
+- **Raised by:** `set_reporter(reporter, role, name)`.
 - **Cause:** `name` is empty or longer than 64 bytes. The limit is in UTF-8
   bytes, not characters, so a 30-character name in a non-Latin script can
   exceed it.
-- **Remedy:** Use a short, non-empty display name of 1 to 64 bytes. In a batch
-  one bad name fails the whole call and nothing is written; the entry that
-  caused it is the one to fix.
+- **Remedy:** Use a short, non-empty display name of 1 to 64 bytes.
 
 ### 5 `InsufficientStake`
 
@@ -208,7 +129,7 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Continue using the existing role, or ask the registry admin to
   change it with `set_reporter`.
 
-### 5 `InvalidMetadata`
+### 7 `InvalidMetadata`
 
 - **Raised by:** `update_reporter_metadata(reporter, name, website_uri,
   contact_hash)`.
@@ -218,19 +139,19 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Shorten the URL or omit those fields. The `name` field is a
   `Symbol` and is already limited to 32 bytes by the host.
 
-### 6 `InvalidConfirmWindow`
+### 14 `InvalidConfirmWindow`
 
 - **Raised by:** `register_reporter(reporter, role, name, confirm_window_ledgers)`.
 - **Cause:** `confirm_window_ledgers` is `0`.
 - **Remedy:** Pass a positive confirmation window in ledgers.
 
-### 7 `PendingRegistrationNotFound`
+### 15 `PendingRegistrationNotFound`
 
 - **Raised by:** `confirm_registration(reporter)`.
 - **Cause:** No pending registration exists for `reporter`.
 - **Remedy:** Have the admin call `register_reporter` first.
 
-### 8 `RegistrationExpired`
+### 16 `RegistrationExpired`
 
 - **Raised by:** `confirm_registration(reporter)`.
 - **Cause:** The current ledger sequence is past `expires_at_ledger`.
@@ -238,16 +159,21 @@ are admin-only, so they reach maintainers rather than end users;
   re-register the reporter.
 ### 6 `InvalidStakeAmount`
 
-- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`.
+- **Raised by:** `top_up_stake(reporter, amount)`, `reduce_stake(reporter, amount)`,
+  `set_stake_requirement(stake_asset, min_stake_stroops)`.
 - **Cause:** `amount` is zero or negative, or adding `amount` to the existing
-  stake would overflow `i128`.
+  stake, or to the total receipt supply, would overflow `i128`; or the configured minimum is negative.
 - **Remedy:** Pass a strictly positive `amount` within `i128` bounds.
 
-### 7 `InsufficientStake`
+### 5 `InsufficientStake`
 
-- **Raised by:** `reduce_stake(reporter, amount)`.
-- **Cause:** `amount` exceeds the reporter's currently tracked stake (`stake_of`).
-- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount.
+- **Raised by:** `reduce_stake(reporter, amount)`,
+  `register_reporter(reporter, role, name, confirm_window_ledgers)`.
+- **Cause:** `amount` exceeds the reporter's currently tracked stake
+  (`stake_of`); or the proposed reporter's balance of the configured native
+  XLM SAC is below `min_stake_stroops`.
+- **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount; or
+  fund the reporter with the required XLM balance, then retry.
 
 ### 8 `InvalidMaxReporters`
 
@@ -266,6 +192,21 @@ are admin-only, so they reach maintainers rather than end users;
 - **Remedy:** Pass at least one entry. A single reporter can also go through
   `set_reporter`.
 
+### 19 `InvalidSuspensionDuration`
+
+- **Raised by:** `suspend_reporter(reporter, duration_secs)`.
+- **Cause:** `duration_secs` is zero, so the suspension would end immediately.
+- **Remedy:** Pass a positive duration in seconds, or use
+  `unsuspend_reporter` to lift an existing suspension.
+
+### 20 `NotSlashAuthority`
+
+- **Raised by:** `reporter-registry.slash_stake(caller, reporter, amount)`.
+- **Cause:** `caller` is not the slash authority configured by the registry
+  admin with `set_slash_authority`, or no authority is configured.
+- **Remedy:** Have the registry admin set the vault as slash authority first,
+  and call through that vault.
+
 ## LedgerError
 
 Raised by `coverage-ledger`. Each write checks its errors in a fixed order, so
@@ -275,17 +216,19 @@ when several apply the caller sees the first:
 | --- | --- |
 | `list_asset` | `NotAStellarAsset` (not a SAC), `AlreadyListed`, `NotAStellarAsset` (SAC name has no issuer) |
 | `post_supply` | auth, `NotSupplyPoster`, `AssetNotListed`, `InsufficientStake`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_reserve` | auth, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
-
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `StaleLedger` |
-| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `post_supply` | auth, `Paused`, `NotSupplyPoster`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureLedger`, `LedgerTooOld`, `StaleLedger` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `set_supply_feed` | auth, `AssetNotListed`, `InvalidFeedKey` |
+| `clear_supply_feed` | auth, `AssetNotListed` |
 | `is_covered_at` | `FutureLedger`, `Paused` |
 | `get_coverage_snapshot` | `FutureLedger` |
-| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` |
+| `post_reserve` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `ReporterOnProbation`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters`, `TooManyReportersPerAsset` |
+| `batch_post_report` | auth, `Paused`, `EmptyBatch`, then the per-entry `post_reserve` checks; any failure reverts the whole batch |
+| `amend_report` | auth, `Paused`, `AssetNotListed`, `NotReporter`, `ReporterOnProbation`, `InvalidAmount`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `NoReportToAmend`, `AmendmentWindowExpired` |
 | `set_min_doc_uri_len` | auth, `InvalidUri` (above `MAX_URI_LEN`) |
 | `retract_reserve` | auth, `AssetNotListed`, `NotReporter`, `NoReportToRetract` |
 | `enable_native_supply` | auth, `AssetNotListed` |
+| `post_reserves` | auth, `EmptyBatch`, then the `post_reserve` order for each entry in order |
 
 ### 1 `NotAStellarAsset`
 
@@ -311,7 +254,7 @@ when several apply the caller sees the first:
 
 ### 3 `AssetNotListed`
 
-- **Raised by:** `post_supply`, `post_reserve`.
+- **Raised by:** `post_supply`, `post_reserve`, `snapshot_coverage`.
 - **Cause:** No asset record exists for `sac`.
 - **Remedy:** Call `list_asset(sac)` (anyone can), then post again. Check that
   `sac` is the asset's SAC address and not the issuer's account address.
@@ -323,16 +266,7 @@ when several apply the caller sees the first:
   It was never added, was revoked, or holds a different role. An auditor
   cannot post supply.
 - **Remedy:** Sign with the registered supply-poster account. A maintainer can
-  grant the role with `reporter-registry.set_reporter(poster, SupplyPoster, name)`;
-  the poster must also keep the configured minimum XLM balance.
-
-### 16 `InsufficientStake`
-
-- **Raised by:** `post_supply`.
-- **Cause:** The poster is registered as a supply poster but its current XLM
-  balance is below the minimum configured in reporter-registry.
-- **Remedy:** Restore the required XLM balance and retry. The check is live on
-  every submission; registering once does not lock or custody the balance.
+  grant the role with `reporter-registry.set_reporter(poster, SupplyPoster, name)`.
 
 ### 5 `NotReporter`
 
@@ -355,12 +289,10 @@ when several apply the caller sees the first:
 
 ### 7 `FutureLedger`
 
-- **Raised by:** `post_supply`, `is_covered_at`.
-- **Cause:** A supplied sequence (`ledger` or `as_of_ledger`) is greater than
-  the ledger the transaction executes in.
-- **Remedy:** For `post_supply`, use the sequence number the supply was
-  computed at. For `is_covered_at`, query a ledger no later than the one the
-  transaction executes in.
+- **Raised by:** `post_supply`.
+- **Cause:** `ledger` is greater than the ledger the transaction executes in.
+- **Remedy:** Post the sequence number of the ledger the supply was actually
+  computed at, which is in the past by the time the transaction lands.
 
 ### 8 `StaleLedger`
 
@@ -384,24 +316,23 @@ when several apply the caller sees the first:
 
 ### 10 `StaleReport`
 
-- **Raised by:** `post_reserve`.
+- **Raised by:** `post_reserve`, `batch_post_report`.
 - **Cause:** `as_of` is not later than the `as_of` of this reporter's stored
   report at this tier. Staleness is per reporter: another reporter's report,
   however recent, never causes it. A retried submission whose first attempt
-  succeeded also lands here.
+  succeeded also lands here. Within the amendment window, use `amend_report`
+  to correct the figure instead of restating it.
 - **Remedy:** Check `get_reports(sac)` for your existing report. If it is
   there, your figure is already on chain. Restating needs a later `as_of`
-  than the one you posted before.
+  than the one you posted before, or `amend_report` before the window closes.
 
 ### 11 `InvalidUri`
 
-- **Raised by:** `post_reserve`, `set_min_doc_uri_len`.
+- **Raised by:** `post_reserve`.
 - **Cause:** `doc_uri` is empty or longer than 256 bytes.
 - **Remedy:** Point at the source document with a URI of 1 to 256 bytes. Use a
   stable, shorter link, or content-addressed storage such as `ipfs://...`. The
   `doc_hash` is what proves the content, so the URI only has to find it.
-  A non-empty URI below the configured minimum gets `UriTooShort` instead; see
-  below.
 
 ### 12 `ImplausibleAmount`
 
@@ -430,7 +361,7 @@ when several apply the caller sees the first:
   `reporter-registry.revoke`. Their slot is reclaimed by the next
   `post_reserve` at that tier.
 
-### 14 `UpgradeNotProposed`
+### 16 `NoCoverage`
 
 - **Raised by:** `execute_upgrade`, `cancel_upgrade`.
 - **Cause:** Nothing is awaiting execution. The proposal was never made, was
@@ -450,7 +381,7 @@ when several apply the caller sees the first:
   `upgrade_proposed` is the intended signal to raise an alarm before that
   ledger closes.
 
-### 17 `Paused`
+### 20 `Paused`
 
 - **Raised by:** `post_supply`, `post_reserve`, `is_covered`.
 - **Cause:** An admin called `pause()` and has not called `unpause()` yet.
@@ -461,7 +392,7 @@ when several apply the caller sees the first:
   show the paused state in the UI. `coverage`, `get_supply`, `get_reports`
   and `coverage_status` keep working while paused.
 
-### 18 `LedgerTooOld`
+### 22 `LedgerTooOld`
 
 - **Raised by:** `post_supply(poster, sac, amount, ledger, breakdown_hash)`.
 - **Cause:** `ledger` is more than 720 ledgers behind the current ledger
@@ -471,7 +402,7 @@ when several apply the caller sees the first:
 - **Remedy:** Recompute supply from a recent ledger and post its sequence.
   Exactly 720 ledgers of lag is accepted.
 
-### 19 `NoReportToRetract`
+### 23 `NoReportToRetract`
 
 - **Raised by:** `retract_reserve(reporter, sac)`.
 - **Cause:** The authorised reporter has no stored report for the tier their
@@ -480,7 +411,7 @@ when several apply the caller sees the first:
 - **Remedy:** Sign with the address that posted the report, and confirm the
   report still exists at the reporter's current tier.
 
-### 20 `TooManyReportersPerAsset`
+### 24 `TooManyReportersPerAsset`
 
 - **Raised by:** `post_reserve`.
 - **Cause:** the asset already holds reports from
@@ -496,6 +427,42 @@ when several apply the caller sees the first:
   `reporter-registry.set_max_reporters(n)`. With the default cap this error is
   unreachable, because the per-tier caps allow at most twelve entries per
   asset and `TooManyReporters` is checked first.
+### 26 `NoReportToAmend`
+
+- **Raised by:** `amend_report`.
+- **Cause:** The caller has no stored report for this asset at the tier their
+  current identity resolves to.
+- **Remedy:** Post a report with `post_reserve` first; `amend_report` only
+  corrects an existing report and never creates one.
+
+### 27 `AmendmentWindowExpired`
+
+- **Raised by:** `amend_report`.
+- **Cause:** More than `REPORT_AMENDMENT_WINDOW_SECS` (3,600 seconds) have
+  passed since the report's `posted_at`. The window is anchored to the
+  original posting time and does not restart on a correction.
+- **Remedy:** Post a fresh report with a later `as_of`; the expired report
+  remains in force until then.
+
+### 28 `EmptyBatch`
+
+- **Raised by:** `batch_post_report`.
+- **Cause:** The list of reports is empty, so the call would do nothing.
+- **Remedy:** Pass at least one `ReportPost`. A single report can use
+  `post_reserve`.
+
+### 29 `ReporterOnProbation`
+
+- **Raised by:** `post_reserve`, `batch_post_report`, `amend_report`,
+  `can_post_report`.
+- **Cause:** The registry has a non-zero probation period configured and the
+  reporter's `added_at` is less than that many seconds ago. New auditors and
+  transcribers may not publish reserve figures until probation ends; the
+  issuer account and its delegate are exempt, and supply posters can keep
+  posting supply snapshots.
+- **Remedy:** Wait until `current timestamp >= added_at + probation_period()`,
+  then post again. Read `is_on_probation(reporter)` on the registry to check.
+
 ### 20 `UriTooShort`
 
 - **Raised by:** `post_reserve`.
@@ -509,6 +476,19 @@ when several apply the caller sees the first:
   `InvalidUri`). `doc_hash` is what proves the content, so a stable, short
   link is fine.
 
+### 26 `AssetFrozen`
+
+- **Raised by:** `post_supply`, `post_reserve`.
+- **Cause:** An admin froze the asset with `freeze_asset`, halting new reports.
+- **Remedy:** Wait for `unfreeze_asset`, or ask the admin to lift the freeze.
+
+### 27 `InvalidCoverageWindow`
+
+- **Raised by:** `set_asset_coverage_window`.
+- **Cause:** `max_age_secs` is zero, which would make every figure stale.
+- **Remedy:** Pass a positive number of seconds, or clear the override with
+  `clear_asset_coverage_window`.
+
 ## VaultError
 
 Raised by `covered-vault`, the reference consumer. These are the errors end
@@ -516,80 +496,99 @@ users meet most.
 
 ### 1 `InvalidAmount`
 
-- **Raised by:** `deposit`, `request_withdraw`.
-- **Cause:** `amount` is zero or negative. On `deposit` it is also raised if
-  the new balance would overflow `i128`, which no real asset can reach.
+- **Raised by:** `deposit`, `withdraw`, `request_withdraw`.
+- **Cause:** `amount` is zero or negative, or a deposit would overflow `i128`.
 - **Remedy:** Send a positive amount in the asset's smallest unit.
 
 ### 2 `NotCovered`
 
 - **Raised by:** `deposit`.
-- **Cause:** `coverage-ledger.is_covered(asset, min_bps, max_age, min_tier)`
-  answered `false` with the vault's stored config. This error covers all of
-  the following, which the vault does not tell apart:
-  - No supply snapshot exists, or no report counts at `min_tier` or above.
-  - The supply snapshot was posted more than `max_age` seconds ago.
-  - The chosen report's `as_of` is more than `max_age` seconds ago.
-  - Coverage is below `min_bps`.
-- **Remedy:** Users should wait. The asset will be accepted again once fresh
-  figures show it is covered, and withdrawals are never blocked. A paused
-  ledger raises `Paused` from `deposit` instead of `NotCovered`, so check
-  `coverage-ledger.is_paused()` to tell the two apart. Front ends should call
-  `can_deposit()` before offering a deposit, and to explain the
-  refusal, read `config()` and then
-  `coverage-ledger.coverage(asset, min_tier)`:
-  - `None` means a figure is missing.
-  - `bps < min_bps` means the asset is under-backed.
-  - `now - supply_timestamp > max_age` or `now - report_as_of > max_age`
-    means the figures are out of date.
+- **Cause:** The ledger's `is_covered` returned `false` for the vault's stored
+  config (missing, stale, or below `min_bps`).
+- **Remedy:** Wait for fresh covered figures; call `can_deposit()` before
+  depositing. Withdrawals are never coverage-gated.
 
 ### 3 `InsufficientBalance`
 
-- **Raised by:** `request_withdraw`, `execute_withdraw`.
-- **Cause:** `amount` is more than the caller's balance in the vault.
+- **Raised by:** `request_withdraw`, `withdraw`, `execute_withdraw`.
+- **Cause:** `amount` is more than the caller's vault balance.
 - **Remedy:** Read `balance(of)` and withdraw at most that.
 
-### 4 `InvalidThreshold`
+### 4 `Migrated`
 
 - **Raised by:** the vault constructor.
 - **Cause:** `large_withdrawal_threshold` is negative.
 - **Remedy:** Configure a non-negative amount in the asset's smallest unit.
-### 4 `NoPendingAdmin`
 
-- **Raised by:** `accept_admin`.
-- **Cause:** No admin transfer has been proposed with `propose_admin`.
-- **Remedy:** Have the current vault admin call `propose_admin(new_admin)` first.
-### 4 `InvalidDelay`
-
-- **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
-- **Cause:** Adding the configured delay to the current ledger timestamp
-  overflows `u64`.
-- **Remedy:** Configure a delay that fits in the remaining timestamp range.
-
-### 5 `NoPendingWithdrawal`
+### 7 `NoPendingWithdrawal`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The caller has no queued withdrawal.
-- **Remedy:** Call `request_withdraw` and execute it after its available time.
+- **Remedy:** Call `request_withdraw` and execute after its available time.
 
-### 6 `WithdrawalDelayNotElapsed`
+### 8 `WithdrawalDelayNotElapsed`
 
 - **Raised by:** `execute_withdraw`.
 - **Cause:** The queued withdrawal's `available_at` is later than the current
-  ledger timestamp.
+  timestamp.
 - **Remedy:** Retry at or after `available_at`.
+
+### 7 `NoPendingAdmin`
+
+- **Raised by:** `accept_admin`, `accept_vault_admin`.
+- **Cause:** No admin transfer has been proposed.
+- **Remedy:** Call `propose_admin(new_admin)` first.
+
+### 8 `InvalidDelay`
+
+- **Raised by:** `set_withdrawal_delay`, `request_withdraw`.
+- **Cause:** Adding the delay to the current timestamp overflows `u64`.
+- **Remedy:** Configure a delay that fits in the remaining timestamp range.
+
+### 9 `Unauthorized`
+
+- **Raised by:** `update_thresholds`.
+- **Cause:** The caller is not the stored vault admin.
+- **Remedy:** Call with the current vault admin and their auth.
+
+### 10 `InvalidSlashConfig`
+
+- **Raised by:** `set_slash_config`, `slash_reporter`.
+- **Cause:** `slash_bps` is zero or above 10,000, or slashing is called before
+  a config is set.
+- **Remedy:** Call `set_slash_config` with 1..=10,000 basis points.
+
+### 11 `DisputeNotConfirmed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The report id has no dispute, or its dispute has not reached the
+  registry rejection quorum.
+- **Remedy:** Wait until `registry.dispute_confirmed(report_id)` is true.
+
+### 12 `InvalidSlashAmount`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The computed slash amount rounds down to zero or overflows `i128`.
+- **Remedy:** Use a reporter with stake large enough for the configured slash
+  fraction.
+
+### 13 `AlreadySlashed`
+
+- **Raised by:** `slash_reporter`.
+- **Cause:** The same report id was already slashed.
+- **Remedy:** Nothing; each report id can be slashed once.
 
 ## Errors from the asset contract
 
 `covered-vault` moves tokens with the asset's SAC, so these SAC codes can
-surface from `deposit` and `execute_withdraw`. They come from the Soroban host's
+surface from `deposit` and `withdraw`. They come from the Soroban host's
 built-in token. The ones a vault user can hit:
 
 | N | SAC error | When | What to do |
 | ---: | --- | --- | --- |
 | 10 | `BalanceError` | `deposit` of more than the wallet holds | Deposit at most the wallet's token balance. |
 | 11 | `BalanceDeauthorizedError` | The issuer has not authorized, or has frozen, the account's trustline | Contact the issuer; the trustline must be authorized. |
-| 13 | `TrustlineMissingError` | The account has no trustline to the asset (`deposit` from, or `execute_withdraw` to, it) | Add a trustline to the asset first. |
+| 13 | `TrustlineMissingError` | The account has no trustline to the asset (`deposit` from, or `withdraw` to, it) | Add a trustline to the asset first. |
 
 The end-to-end test asserts that an oversized deposit fails with `#10` from
 the SAC.
@@ -608,3 +607,12 @@ every contract:
 - **A footprint or archived-entry failure**: the transaction was built without
   restoring an archived entry it needs. Re-simulate and submit what
   simulation returns. See [SPEC.md](SPEC.md#archival-behaviour).
+
+
+## Errors added by #247, #248, #249
+
+- Ledger: `GroupNotFound = 26`, `GroupAlreadyExists = 27`,
+  `AlreadyGroupMember = 28`, `NotGroupMember = 29`,
+  `CoverageWindowTooShort = 30`.
+- Vault: `EmergencyWithdrawalPending = 9`, `NoEmergencyWithdrawal = 10`,
+  `EmergencyLocked = 11`.

@@ -13,6 +13,32 @@
       }
     },
     {
+      "name": "asset_tagged",
+      "topics": [
+        "asset_tagged",
+        "<contract>"
+      ],
+      "data": {
+        "tag": 1
+      }
+    },
+    {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {
+        "hook": "<account>"
+      }
+    },
+    {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {}
+    },
+    {
       "name": "supply_posted",
       "topics": [
         "supply_posted",
@@ -56,6 +82,22 @@
       }
     },
     {
+      "name": "reserve_amended",
+      "topics": [
+        "reserve_amended",
+        "<contract>",
+        3
+      ],
+      "data": {
+        "amount": 9850000000,
+        "as_of": 1700000000,
+        "doc_hash": "<bytes32>",
+        "doc_uri": "<string>",
+        "previous_amount": 9900000000,
+        "reporter": "<account>"
+      }
+    },
+    {
       "name": "reserve_posted",
       "topics": [
         "reserve_posted",
@@ -71,6 +113,74 @@
       }
     },
     {
+      "name": "report_disputed",
+      "topics": [
+        "report_disputed",
+        "<contract>",
+        1700000000
+      ],
+      "data": {
+        "bond": 50000000,
+        "disputer": "<account>",
+        "hold_until_ledger": 18280
+      }
+    },
+    {
+      "name": "dispute_bond_settled",
+      "topics": [
+        "dispute_bond_settled",
+        "<contract>",
+        1700000000
+      ],
+      "data": {
+        "amount": 50000000,
+        "disputer": "<account>",
+        "refunded": "False"
+      }
+    },
+    {
+      "name": "dispute_resolved",
+      "topics": [
+        "dispute_resolved",
+        "<contract>",
+        1700000000
+      ],
+      "data": {}
+    },
+    {
+      "name": "subscription_config_set",
+      "topics": [
+        "subscription_config_set"
+      ],
+      "data": {
+        "fee": 10000000,
+        "period": 86400,
+        "token": "<contract>"
+      }
+    },
+    {
+      "name": "watcher_subscribed",
+      "topics": [
+        "watcher_subscribed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700086400,
+        "fee": 10000000
+      }
+    },
+    {
+      "name": "subscription_renewed",
+      "topics": [
+        "subscription_renewed",
+        "<account>"
+      ],
+      "data": {
+        "expires_at": 1700172801,
+        "fee": 10000000
+      }
+    },
+    {
       "name": "native_supply_enabled",
       "topics": [
         "native_supply_enabled",
@@ -79,6 +189,40 @@
       "data": {
         "token": "<contract>"
       }
+    },
+    {
+      "name": "asset_frozen",
+      "topics": [
+        "asset_frozen",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "asset_unfrozen",
+      "topics": [
+        "asset_unfrozen",
+        "<contract>"
+      ],
+      "data": {}
+    },
+    {
+      "name": "asset_coverage_window_set",
+      "topics": [
+        "asset_coverage_window_set",
+        "<contract>"
+      ],
+      "data": {
+        "max_age_secs": 3600
+      }
+    },
+    {
+      "name": "asset_coverage_window_cleared",
+      "topics": [
+        "asset_coverage_window_cleared",
+        "<contract>"
+      ],
+      "data": {}
     },
     {
       "name": "paused",
@@ -97,14 +241,6 @@
       "data": {
         "by": "<account>"
       }
-    },
-    {
-      "name": "asset_delisted",
-      "topics": [
-        "asset_delisted",
-        "<contract>"
-      ],
-      "data": {}
     },
     {
       "name": "admin_transferred",

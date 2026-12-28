@@ -77,6 +77,115 @@ impl Tier {
     pub const ALL_DESC: [Tier; 3] = [Tier::AuditorSigned, Tier::IssuerSigned, Tier::Transcribed];
 }
 
+/// The category a reporter's work falls under. Reporters also carry free-form
+/// `Symbol` tags in the registry; a category is the coarse, closed set a role
+/// maps onto, so a consumer can group reporters without reading tags.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Category {
+    General = 1,
+    Auditor = 2,
+    Transcriber = 3,
+    SupplyPoster = 4,
+}
+
+impl Category {
+    /// The default category tag for a registry role.
+    pub fn for_role(role: Role) -> Category {
+        match role {
+            Role::Auditor => Category::Auditor,
+            Role::Transcriber => Category::Transcriber,
+            Role::SupplyPoster => Category::SupplyPoster,
+            Role::Watcher => Category::General,
+        }
+    }
+}
+
+/// The shared cap on the self-assigned `Symbol` tags a reporter may hold.
+pub const MAX_REPORTER_TAGS: u32 = 5;
+
+/// Whether a registered reporter may currently post, taking the grace window
+/// after its registration expiry into account.
+///
+/// `Active` and `GracePeriod` both still permit posting; `GracePeriod` exists
+/// so a reporter, and anyone watching, can tell that the registration has
+/// lapsed and needs renewing before the window closes.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReporterStatus {
+    Active = 1,
+    GracePeriod = 2,
+    Inactive = 3,
+}
+
+/// The suggested TTL grace window: figures past `max_age` read as stale rather
+/// than uncovered for this long.
+pub const DEFAULT_GRACE_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// Convert a TTL grace window in ledgers to seconds, saturating rather than
+/// wrapping on an implausibly large window.
+pub fn grace_seconds(grace_ledgers: u32) -> u64 {
+    (grace_ledgers as u64).saturating_mul(SECONDS_PER_LEDGER)
+}
+
+/// A record that `sac` met a coverage policy at `certified_at`, valid through
+/// `expires_at`. `digest` binds the figures the ratio was computed from, so a
+/// holder can show which report and snapshot the certification rests on.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageCertification {
+    pub sac: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub bps: u32,
+    pub certified_at: u64,
+    pub expires_at: u64,
+    pub digest: BytesN<32>,
+}
+
+impl CoverageCertification {
+    /// True while the certification has not expired and the ratio it recorded
+    /// still meets the policy it was issued against.
+    pub fn is_valid(&self, now: u64) -> bool {
+        now <= self.expires_at && self.bps >= self.min_bps
+    }
+}
+
+/// How `coverage-ledger.coverage` combines the counting reserve reports of an
+/// asset.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AggregationStrategy {
+    /// Use the single freshest counting report. The default, and the rule the
+    /// ledger shipped with.
+    Freshest = 0,
+    /// Use the median reported reserve amount across counting reports.
+    Median = 1,
+    /// Use the arithmetic mean of the counting reserve amounts.
+    Mean = 2,
+    /// Use the lowest counting reserve amount (the most conservative).
+    Min = 3,
+}
+
+/// What kind of value a listed asset represents.
+///
+/// The numbers are stable codes: adding a variant appends, it never
+/// renumbers, so a stored tag keeps its meaning. A tag is a label only; it
+/// never changes coverage, listing or a gate.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AssetTag {
+    Stablecoin = 1,
+    Commodity = 2,
+    Fiat = 3,
+    Crypto = 4,
+    Other = 5,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {
@@ -113,6 +222,18 @@ pub struct ReporterEntry {
     pub name: String,
 }
 
+/// One report in a coverage-ledger `batch_post_report` call: the arguments
+/// `post_reserve` takes for one asset.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportPost {
+    pub sac: Address,
+    pub amount: i128,
+    pub as_of: u64,
+    pub doc_hash: BytesN<32>,
+    pub doc_uri: String,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetRecord {
@@ -120,25 +241,6 @@ pub struct AssetRecord {
     pub code: String,
     pub issuer: Address,
     pub listed_at: u64,
-    /// Optional display name set by the admin when listing the asset.
-    pub display_name: Option<Symbol>,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WithdrawalRequest {
-    pub requester: Address,
-    pub amount: i128,
-    pub unlock_ledger: u32,
-}
-
-/// Optional display name set by the admin when listing the asset.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AssetMeta {
-    pub issuer: Address,
-    pub code: Symbol,
-    pub display_name: Option<Symbol>,
 }
 
 #[contracttype]
@@ -151,6 +253,11 @@ pub struct SupplySnapshot {
     pub poster: Address,
 }
 
+/// Version of the reporting protocol, stamped on every stored reserve report.
+/// Raise it when the rules a report is accepted under, or the meaning of its
+/// fields, change. `0` is reserved for reports stored before the field existed.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReserveReport {
@@ -161,6 +268,9 @@ pub struct ReserveReport {
     pub reporter: Address,
     pub doc_hash: BytesN<32>,
     pub doc_uri: String,
+    /// [`PROTOCOL_VERSION`] when the report was stored. `0` marks a report
+    /// stored before the field existed.
+    pub protocol_version: u32,
 }
 
 #[contracttype]
@@ -227,6 +337,38 @@ pub struct PendingUpgrade {
     pub executable_at_ledger: u32,
 }
 
+/// A frozen point-in-time coverage view for one asset.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageSnapshot {
+    pub sac: Address,
+    pub min_tier: Tier,
+    pub coverage: Coverage,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+/// One holder's balance carried by a vault migration.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultBalance {
+    pub holder: Address,
+    pub amount: i128,
+}
+
+/// Everything a destination vault accepts from the vault it replaces.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultMigration {
+    pub from: Address,
+    pub ledger: Address,
+    pub asset: Address,
+    pub min_bps: u32,
+    pub max_age: u64,
+    pub min_tier: Tier,
+    pub balances: Vec<VaultBalance>,
+}
+
 /// `ceil(a * b / 10_000)` for non-negative `a` and `b`, or `None` when the
 /// result does not fit in `i128`.
 fn mul_div_ceil_bps(a: i128, b: i128) -> Option<i128> {
@@ -256,9 +398,6 @@ fn fractional_bps(remainder: i128, supply: i128) -> u32 {
     low
 }
 
-/// `reserves * 10_000 / supply`, rounded down, saturating at `u32::MAX`.
-/// Zero supply means nothing is owed, so it is reported as `u32::MAX`.
-/// Non-positive reserves report zero.
 pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     if supply <= 0 {
         return u32::MAX;
@@ -279,7 +418,6 @@ pub fn coverage_bps(reserves: i128, supply: i128) -> u32 {
     }
 }
 
-/// The subset of reporter-registry that coverage-ledger calls.
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
     fn role_of(env: Env, reporter: Address) -> Option<Role>;
@@ -287,22 +425,24 @@ pub trait RegistryInterface {
     /// The registry-level cap on how many reporters one asset may hold.
     fn max_reporters(env: Env) -> u32;
     fn record_report_outcome(env: Env, ledger: Address, reporter: Address, accepted: bool);
+    fn stake_of(env: Env, reporter: Address) -> i128;
+    fn slash_stake(env: Env, caller: Address, reporter: Address, amount: i128) -> i128;
+    fn dispute_confirmed(env: Env, report_id: BytesN<32>) -> bool;
 }
 
-/// The subset of a SEP-41 token that coverage-ledger calls when an asset opts
-/// in to a native supply source.
-#[contractclient(name = "SupplyTokenClient")]
-pub trait SupplyTokenInterface {
-    fn total_supply(env: Env) -> i128;
+/// The SEP-41 transfer surface coverage-ledger uses to move a dispute bond or
+/// a watcher subscription fee. Bonds are denominated in the disputed asset's
+/// own token; subscription fees in the admin-configured subscription token.
+#[contractclient(name = "SacTransferClient")]
+pub trait SacTransferInterface {
+    fn transfer(env: Env, from: Address, to: Address, amount: i128);
 }
 
 /// The subset of coverage-ledger that consumers call.
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
-    fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
-    fn get_coverage_history(env: Env, sac: Address, limit: u32) -> Vec<CoverageSnapshot>;
     fn is_covered_at(
         env: Env,
         sac: Address,
@@ -323,13 +463,10 @@ pub trait CoverageLedgerInterface {
 #[cfg(test)]
 mod test {
     extern crate std;
-
     use super::*;
     use num_bigint::BigInt;
     use proptest::prelude::*;
 
-    /// Exact `reserves * 10_000 / supply`, clamped the way the contract's
-    /// `i128` implementation must behave.
     fn reference_bps(reserves: i128, supply: i128) -> u32 {
         if supply <= 0 {
             return u32::MAX;
@@ -417,5 +554,67 @@ mod test {
     fn tiers_are_ordered() {
         assert!(Tier::AuditorSigned > Tier::IssuerSigned);
         assert!(Tier::IssuerSigned > Tier::Transcribed);
+    }
+
+    #[test]
+    fn every_role_maps_to_a_category() {
+        assert_eq!(Category::for_role(Role::Auditor), Category::Auditor);
+        assert_eq!(Category::for_role(Role::Transcriber), Category::Transcriber);
+        assert_eq!(
+            Category::for_role(Role::SupplyPoster),
+            Category::SupplyPoster
+        );
+        assert_eq!(Category::for_role(Role::Watcher), Category::General);
+    }
+
+    #[test]
+    fn grace_seconds_scales_by_the_ledger_interval() {
+        assert_eq!(grace_seconds(0), 0);
+        assert_eq!(grace_seconds(12), 12 * SECONDS_PER_LEDGER);
+        assert_eq!(
+            grace_seconds(DEFAULT_GRACE_LEDGERS),
+            DAY_IN_LEDGERS as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn grace_seconds_saturates_rather_than_wrapping() {
+        assert_eq!(
+            grace_seconds(u32::MAX),
+            u32::MAX as u64 * SECONDS_PER_LEDGER
+        );
+    }
+
+    #[test]
+    fn a_certification_is_valid_until_it_expires_or_falls_short() {
+        let env = Env::default();
+        let cert = CoverageCertification {
+            sac: Address::from_str(
+                &env,
+                "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG",
+            ),
+            min_bps: 10_000,
+            max_age: 86_400,
+            min_tier: Tier::Transcribed,
+            bps: 10_200,
+            certified_at: 1_700_000_000,
+            expires_at: 1_700_086_400,
+            digest: BytesN::from_array(&env, &[7u8; 32]),
+        };
+
+        assert!(cert.is_valid(cert.certified_at));
+        assert!(
+            cert.is_valid(cert.expires_at),
+            "the last second still counts"
+        );
+        assert!(!cert.is_valid(cert.expires_at + 1));
+
+        // A ratio below the policy it was issued against is never valid, even
+        // before expiry.
+        let short = CoverageCertification {
+            bps: 9_999,
+            ..cert.clone()
+        };
+        assert!(!short.is_valid(short.certified_at));
     }
 }

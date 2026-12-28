@@ -21,6 +21,7 @@ struct Fixture {
     token: TokenClient<'static>,
     issuer: Address,
     poster: Address,
+    auditor: Address,
     user: Address,
     approver: Address,
 }
@@ -31,6 +32,7 @@ fn setup() -> Fixture {
     env.ledger().set_timestamp(T0);
     env.ledger().set_sequence_number(1_000);
     let admin = Address::generate(&env);
+    let vault_admin = Address::generate(&env);
     let registry_id = env.register(ReporterRegistry, (admin.clone(),));
     let registry = ReporterRegistryClient::new(&env, &registry_id);
     let ledger_id = env.register(CoverageLedger, (admin.clone(), registry_id));
@@ -60,6 +62,7 @@ fn setup() -> Fixture {
             50 * UNIT,
         ),
     );
+    registry.set_slash_authority(&vault_id);
     let vault = CoveredVaultClient::new(&env, &vault_id);
     let user = Address::generate(&env);
     StellarAssetClient::new(&env, &sac).mint(&user, &(1_000 * UNIT));
@@ -68,9 +71,11 @@ fn setup() -> Fixture {
         env,
         vault,
         ledger,
+        registry,
         token,
         issuer,
         poster,
+        auditor,
         user,
         approver,
     }

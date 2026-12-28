@@ -15,7 +15,9 @@ const UNIT: i128 = 10_000_000;
 struct Fixture {
     env: Env,
     admin: Address,
+    ledger_id: Address,
     ledger: CoverageLedgerClient<'static>,
+    registry_id: Address,
     registry: ReporterRegistryClient<'static>,
     sac: Address,
     issuer: Address,
@@ -56,7 +58,9 @@ fn setup() -> Fixture {
     Fixture {
         env,
         admin,
+        ledger_id,
         ledger,
+        registry_id,
         registry,
         sac,
         issuer,
