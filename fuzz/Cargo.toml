@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 coverage-ledger = { path = "../contracts/coverage-ledger" }
 libfuzzer-sys = "0.4"
+num-bigint = "0.4"
 plimsoll-types = { path = "../crates/types" }
 reporter-registry = { path = "../contracts/reporter-registry" }
 soroban-sdk = { version = "29.0.1", features = ["testutils"] }
@@ -17,6 +18,13 @@ soroban-sdk = { version = "29.0.1", features = ["testutils"] }
 [[bin]]
 name = "is_covered"
 path = "fuzz_targets/is_covered.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coverage_bps"
+path = "fuzz_targets/coverage_bps.rs"
 test = false
 doc = false
 bench = false

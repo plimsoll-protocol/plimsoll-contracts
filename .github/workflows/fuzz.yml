@@ -20,3 +20,5 @@ jobs:
           cargo +nightly install cargo-fuzz --locked
       - name: Fuzz is_covered
         run: cargo +nightly fuzz run is_covered -- -max_total_time=60
+      - name: Fuzz coverage_bps
+        run: cargo +nightly fuzz run coverage_bps -- -max_total_time=60
