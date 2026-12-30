@@ -75,6 +75,39 @@ Expected: two contract ids starting with `C`, matching the
 
 ## 1. Rehearse on a throwaway deployment
 
+### Check legacy vaults before changing the registry or coverage ledger
+
+While the Testnet vaults in this fixture are supported, the release owner can
+run this optional check from the repository root before rehearsing the upgrade.
+Remove `tests/coverage-replay` and this step when those vaults are retired.
+
+```bash
+stellar contract build --locked --package reporter-registry
+stellar contract build --locked --package coverage-ledger
+cargo fetch --locked --manifest-path tests/coverage-replay/Cargo.toml
+cargo run --locked --offline --manifest-path tests/coverage-replay/Cargo.toml
+```
+
+[The replay](../tests/coverage-replay/src/main.rs) prints both candidate hashes.
+Compare them with the artifacts you plan to release. It keeps both deployed
+vaults and the new registry in place during each ledger rollback. After the
+auditor report is restated, the original ledger falls back to the issuer
+(tier 3 → 2) at the same 10,201 bps. After both reports are restated it
+returns no coverage. A new deposit fails but the existing PUSD can still be
+withdrawn. Restoring the candidate reopens deposits. QUSD stays below the
+threshold throughout. This exercises the [documented downgrade limit](upgrade-migration.md)
+with fixed time, local funds, mocked authorization and direct executable
+changes. Use the rehearsal below for upgrade authorization and timing.
+
+The package uses Kanatoko's offline replay feature and a separate Protocol 30
+host for Testnet ledger 6,521,742. It needs no RPC client or credentials.
+If a candidate reads a key outside the fixture, the replay fails. Check the
+new read before interpreting the result. An uncaptured key says
+nothing about whether that entry exists on the network. Keep the historical
+baseline when capturing another deployment.
+
+### Create the rehearsal deployment
+
 This creates a fresh pair of contracts on testnet under a second network name,
 so that `scripts/deploy.sh` writes `deployments/plimsoll-rehearsal.json` and
 never touches `deployments/testnet.json`.
