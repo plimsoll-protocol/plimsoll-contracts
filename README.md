@@ -49,6 +49,10 @@ public tools; no account, key or API token from us is needed.
 | A browser wallet | Use the app's write flows | [D. Use the web app](#d-use-the-web-app) |
 | Time to read code | Build, test, integrate | [E](#e-build-and-run-the-tests) and [F](#f-gate-your-own-contract-on-plimsoll) |
 
+Two sections are there to save you guessing:
+[what was built during the hackathon](#built-during-the-hackathon) and
+[what is demo data or unfinished](#what-is-demo-data-or-unfinished).
+
 ### What Plimsoll is
 
 **The problem.** A Stellar stablecoin is only as good as its reserves, and the
@@ -115,9 +119,9 @@ under a real issuer's name.
   (accepts deposits, PUSD is covered),
   [QUSD vault](https://stellar.expert/explorer/testnet/contract/CBURLBHWLWOTKJ5NVF574NAYFM7Y25JB366ZDO7WGJXCVC4C72UVKTO5)
   (refuses deposits, QUSD is under-backed).
-- **A full recorded run of the demo** with 17 transaction hashes, each one
+- **A full recorded run of the demo** with 22 transaction hashes, each one
   checkable on Stellar Expert:
-  [docs/demo/judge-demo-receipt-2026-12-28.json](docs/demo/judge-demo-receipt-2026-12-28.json).
+  [docs/demo/judge-demo-receipt-2026-12-31.json](docs/demo/judge-demo-receipt-2026-12-31.json).
 
 The app reads the contracts directly over Soroban RPC, so what it shows is what
 the chain says.
@@ -146,8 +150,9 @@ cd plimsoll-contracts
 ./scripts/demo.sh
 ```
 
-The first run compiles the contracts (a few minutes); after that it takes about
-two minutes, most of it waiting for testnet ledgers to close.
+The first run compiles the contracts, which takes several minutes on a laptop;
+after that it takes about three minutes, most of it waiting for testnet ledgers
+to close.
 
 **3. What it does,** step by step ([scripts/demo.sh](scripts/demo.sh)):
 
@@ -162,7 +167,7 @@ two minutes, most of it waiting for testnet ledgers to close.
 5. Deploys a `covered-vault` that only takes DEMO while
    `is_covered(DEMO, 10000, 86400, 2)` is true: fully backed, by figures under a
    day old, signed by the issuer or someone stronger.
-6. Runs three scenarios and **asserts** each result; the script stops with an
+6. Runs five scenarios and **asserts** each result; the script stops with an
    error if the contracts answer differently:
 
 | Step | Supply | Reserves (signer) | Coverage | `is_covered` | Vault deposit |
@@ -170,6 +175,12 @@ two minutes, most of it waiting for testnet ledgers to close.
 | 1 | 1,000,000 | 1,020,000 (issuer, tier 2) | 102% | true | **accepted** |
 | 2 | 1,200,000, after the issuer mints 200,000 | unchanged | 85% | false | **refused** with `Error(Contract, #2)` (`NotCovered`); a withdrawal still succeeds |
 | 3 | 1,200,000 | 1,260,000 (auditor, tier 3) | 105% | true | **accepted** |
+| 4 | 1,200,000 | issuer says 1,020,000, auditor 1,260,000; the asset is switched to the lowest signed figure | 85% | false | **refused**; a keeper's `sync_at_risk` marks the vault at risk |
+| 5 | 1,200,000 | 1,260,000 (issuer signs the same figure) | 105% | true | **accepted**; `sync_at_risk` clears the mark |
+
+Steps 4 and 5 use entry points added during the hackathon:
+`set_aggregation_strategy` on the ledger and `sync_at_risk` / `is_at_risk` on
+the vault.
 
 **4. What you will see.** Each transaction is printed with its Stellar Expert
 link, for example:
@@ -238,8 +249,8 @@ a day and restates the reserve reports before they expire.
 
 The standing contracts were deployed in October 2026 (the coverage-ledger was
 upgraded in place in November) and serve the interface the app and indexer use.
-Entry points added to `main` since then are exercised by `scripts/demo.sh`,
-which deploys `main` itself.
+`scripts/demo.sh` deploys `main` itself, so newer entry points are available on
+the contracts it creates.
 
 ### D. Use the web app
 
@@ -319,6 +330,43 @@ finding the addresses, choosing each parameter and handling the edge cases
 [`@plimsoll/sdk`](https://github.com/plimsoll-protocol/plimsoll-app/tree/main/packages/sdk)
 makes the same call.
 
+### Built during the hackathon
+
+Plimsoll started in October 2026. The registry, the ledger's core
+(`list_asset`, `post_supply`, `post_reserve`, `coverage`, `is_covered`), the
+first vault, the app and the indexer existed before submissions opened, and are
+context, not new work. The last commit before the hackathon was
+[`b1c2c8d`](https://github.com/plimsoll-protocol/plimsoll-contracts/commit/b1c2c8d95d3234d7e4fd34bc8a1ebaf0efc6787e);
+[everything since](https://github.com/plimsoll-protocol/plimsoll-contracts/compare/b1c2c8d95d3234d7e4fd34bc8a1ebaf0efc6787e...main)
+is hackathon-period work, by the maintainer and by outside contributors whose
+pull requests were merged. The parts that matter most:
+
+| What | Where to check it |
+| --- | --- |
+| **Disagreeing signers.** The ledger admin can have an asset judged on the freshest, median, mean or lowest signed figure, so one optimistic report cannot open a vault by itself | `set_aggregation_strategy`; demo step 4, on chain |
+| **On-chain risk marker.** Anyone can make a vault re-read coverage and record that its asset fell below, or recovered above, its floor | `sync_at_risk`, `is_at_risk`, `set_coverage_floor`; demo steps 4 and 5, on chain |
+| **Vault safety controls.** Pause, a time-locked emergency withdrawal, stake lock, reserve whitelist and an audit log | [contracts/covered-vault](contracts/covered-vault), tests |
+| **Basket coverage.** One coverage answer for a group of assets | `create_asset_group`, `is_group_covered`, tests |
+| **Reporter accountability.** Inactivity suspension, endorsements, bans and delegated stake | [contracts/reporter-registry](contracts/reporter-registry), tests |
+| **One-command demo** that deploys `main` and asserts every answer | [scripts/demo.sh](scripts/demo.sh) |
+| **Supply anyone can recount.** Each snapshot's breakdown is published, and the app hashes it in the browser against the chain | [`breakdowns` branch](https://github.com/plimsoll-protocol/plimsoll-indexer/tree/breakdowns), "How supply was counted" on the [PUSD page](https://plimsoll-app-gths-amber.vercel.app/asset/?sac=CCHPT4TEJDPZQDSUVW3NP6A35ROGV4WEFZKT45SKWYCFZSUB7R5HIM7S) |
+
+### What is demo data or unfinished
+
+- **Testnet only, and unaudited.** Do not put real value behind it.
+- **The issuers, the auditor and the reserve statements are ours.** PUSD, QUSD
+  and DEMO are demo assets and their documents describe no real money. No
+  outside issuer or auditor has signed a report yet.
+- **Plimsoll does not prove that reserves exist.** It records who signed which
+  figure, over which document, and when, and lets a contract set its own bar.
+- **Supply is posted by one registered account** that we run. Its count can be
+  recomputed by anyone from the published breakdown and Horizon.
+- **The standing deployment runs an older build than `main`** (see
+  [Testnet deployment](#testnet-deployment)). `scripts/demo.sh` runs `main`.
+- **No indexer is hosted right now.** The app reads the chain directly, so pages
+  that need history (reporters, analytics, timeline, governance) are left out of
+  its navigation. The indexer runs locally from its own repository.
+
 ### Troubleshooting
 
 | Symptom | Cause and fix |
@@ -328,7 +376,7 @@ makes the same call.
 | `step failed: …` with `TRY_AGAIN_LATER` or a timeout | Testnet was briefly busy. Re-run `./scripts/demo.sh`; every run uses new identities, so nothing has to be cleaned up. |
 | Friendbot errors while creating identities | Friendbot is rate-limited; wait a minute and re-run. |
 | On Windows, `bash` is not found or `$'\r'` errors appear | Run the demo from WSL or Git Bash, in a clone made there (so the scripts keep LF line endings). |
-| The app takes a few seconds to load | It first tries the hosted indexer, then reads the chain directly; after one unanswered request it goes straight to the chain. |
+| The app shows no figures | It reads the contracts through the public testnet RPC (`soroban-testnet.stellar.org`). The footer shows whether that is reachable; reload once it is. |
 
 | Repo | What it is |
 | --- | --- |
@@ -414,8 +462,8 @@ upgraded in place in November (the installed wasm hash is recorded in
 `deployments/testnet.json` under `liveWasm`). It serves the original interface
 (`list_asset`, `post_supply`, `post_reserve`, `coverage`, `is_covered`,
 `get_report(s)`) that the app and indexer use. Entry points added on `main`
-since then are exercised on chain by `scripts/demo.sh`, which deploys `main`
-itself.
+since then are not on these addresses; `scripts/demo.sh` deploys `main` and
+calls some of them on chain, and `cargo test` covers the rest.
 
 ## Quick start
 

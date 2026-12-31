@@ -11,6 +11,12 @@
 #   2. issuer mints 200,000 more, supply is reposted     ->  85%  deposit REFUSED
 #      (withdrawals are never coverage-gated, so a holder can still leave)
 #   3. an independent auditor signs reserves 1,260,000    -> 105%  deposit ACCEPTED
+#   4. the asset is switched to the lowest signed figure  ->  85%  deposit REFUSED
+#      (issuer and auditor disagree, and a keeper marks the asset at risk)
+#   5. the issuer signs 1,260,000 too, so they agree      -> 105%  deposit ACCEPTED
+#
+# Steps 4 and 5 use entry points added during the hackathon
+# (set_aggregation_strategy and sync_at_risk).
 #
 # Every transaction hash is printed with a Stellar Expert link and written to
 # demo-receipt.json, so each step can be checked on chain. Nothing here needs a
@@ -19,7 +25,7 @@
 #
 # Requirements: bash, curl, sha256sum (or shasum), Stellar CLI 28+, and the
 # Rust toolchain from rust-toolchain.toml (for `stellar contract build`).
-# Takes about two minutes after the first build.
+# Takes about three minutes after the first build.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -39,6 +45,7 @@ CODE=${CODE:-DEMO}
 MIN_BPS=10000
 MAX_AGE=86400
 MIN_TIER=2
+STRATEGY_MIN=3 # AggregationStrategy::Min: the lowest counting reserve figure
 
 UNIT=10000000 # stroops per whole token
 ISSUED=1000000
@@ -175,6 +182,15 @@ try_deposit() {
   fi
 }
 
+# Permissionless keeper call: the vault re-reads coverage against its floor and
+# records the result on chain, emitting an event when the state changes.
+sync_at_risk() {
+  run "sync_at_risk (keeper, anyone can call)" invoke --source "$P-holder" --id "$VAULT" \
+    --send=yes -- sync_at_risk
+  AT_RISK=$(view --source "$P-holder" --id "$VAULT" -- is_at_risk)
+  printf '    vault is_at_risk = %s\n' "$AT_RISK"
+}
+
 expect() {
   if [ "$1" != "$2" ]; then
     echo "error: expected $3 to be $2, got $1" >&2
@@ -235,6 +251,7 @@ printf '    vault %s\n' "$VAULT"
 # be recomputed from the URI anyone can fetch.
 DOC1=docs/demo/judge-demo-reserves-issuer.md
 DOC2=docs/demo/judge-demo-reserves-auditor.md
+DOC3=docs/demo/judge-demo-reserves-issuer-updated.md
 
 say "1. Supply $ISSUED, issuer-signed reserves $ISSUER_RESERVES"
 post_supply $((ISSUED * UNIT)) "post_supply ($ISSUED)"
@@ -270,6 +287,28 @@ expect "$IS_COVERED" true "is_covered after step 3"
 try_deposit "deposit $DEPOSIT $CODE"
 expect "$DEPOSIT_RESULT" accepted "the deposit in step 3"
 
+say "4. The signers disagree, so $CODE is held to the lowest signed figure"
+run "set_aggregation_strategy (Min)" invoke --source "$P-admin" --id "$LEDGER" -- \
+  set_aggregation_strategy --sac "$SAC" --strategy "$STRATEGY_MIN"
+status
+expect "$IS_COVERED" false "is_covered after step 4"
+try_deposit "deposit $DEPOSIT $CODE"
+expect "$DEPOSIT_RESULT" refused "the deposit in step 4"
+sync_at_risk
+expect "$AT_RISK" true "is_at_risk after step 4"
+
+say "5. The issuer signs $AUDITOR_RESERVES too, so both signers agree"
+AS_OF=$(($(date -u +%s) - 30))
+run "post_reserve by the issuer (tier 2)" invoke --source "$P-issuer" --id "$LEDGER" -- post_reserve \
+  --reporter "$ISSUER" --sac "$SAC" --amount $((AUDITOR_RESERVES * UNIT)) --as_of "$AS_OF" \
+  --doc_hash "$(sha "$DOC3")" --doc_uri "$RAW/$DOC3"
+status
+expect "$IS_COVERED" true "is_covered after step 5"
+try_deposit "deposit $DEPOSIT $CODE"
+expect "$DEPOSIT_RESULT" accepted "the deposit in step 5"
+sync_at_risk
+expect "$AT_RISK" false "is_at_risk after step 5"
+
 {
   printf '{\n  "network": "%s",\n  "run": "%s",\n' "$NETWORK" "$RUN"
   printf '  "contracts": {"reporterRegistry": "%s", "coverageLedger": "%s", "coveredVault": "%s", "assetSac": "%s"},\n' \
@@ -283,6 +322,6 @@ expect "$DEPOSIT_RESULT" accepted "the deposit in step 3"
   printf '  ]\n}\n'
 } > "$RECEIPT"
 
-say "Done: the vault accepted, refused, and accepted again, as the backing changed"
+say "Done: the vault opened and closed as the backing, and who vouched for it, changed"
 printf '    ledger %s/contract/%s\n    vault  %s/contract/%s\n    receipt %s\n' \
   "$EXPERT" "$LEDGER" "$EXPERT" "$VAULT" "$RECEIPT"
