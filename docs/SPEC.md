@@ -470,7 +470,7 @@ Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`, `UpgradeNot
 `AlreadyEndorsed = 21`, `EndorsementNotFound = 22`,
 `TooManyEndorsements = 23`, `InsufficientEndorsements = 24`,
 `SelfEndorsement = 25`, `InvalidInactivityPolicy = 26`,
-`NotWhitelisted = 27`, `ReporterBanned = 28`.
+`NotWhitelisted = 27`, `ReporterBanned = 28`, `InvalidJurisdiction = 29`.
 
 A banned reporter is blocked from every registration path for good: there is
 no `unban`. `ban_reporter` records `Banned(Address)` and, when the address is
@@ -513,6 +513,17 @@ The 32-character maximum is enforced by the `Symbol` type itself (a longer
 symbol cannot be constructed or passed in). `get_reporter_name` returns
 `None` until a name is set, and `revoke` removes the name with the other
 entries. `set_reporter` does not touch it.
+
+Reporters may publish one geographic jurisdiction tag for compliance
+filtering. `set_reporter_jurisdiction(reporter, jurisdiction)` requires the
+registered reporter's authorization and stores a non-empty `Symbol` (the
+Soroban `Symbol` limit is 32 bytes). `None` clears the tag. Jurisdiction has
+no protocol-level country-code validation: consumers decide which values they
+accept. `get_reporter_jurisdiction(reporter)` returns the tag, and
+`get_reporters_by_jurisdiction(jurisdiction)` returns the registered reporters
+currently carrying it. `revoke` removes the tag and reverse index entry.
+`set_reporter_jurisdiction` publishes `reporter_jurisdiction_set {reporter}
+ jurisdiction`.
 
 The `ReporterIndex` is what makes `reporter_count` possible without an
 enumeration primitive: `set_reporter` appends an address the first time it is
@@ -796,6 +807,8 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | reporter | `Tier` | `NotReporter`, `AssetNotListed`, `InvalidAmount`, `InvalidHash`, `FutureTimestamp`, `StaleReport`, `RateLimited`, `InvalidUri`, `UriTooShort`, `ImplausibleAmount`, `TooManyReporters`, `TooManyReportersPerAsset` | `reserve_posted {sac, tier} amount, as_of, reporter, doc_hash, doc_uri` |
 | `set_issuer_delegate(sac: Address, delegate: Option<Address>)` | asset's issuer | `()` | `AssetNotListed` | `issuer_delegate_set {sac} delegate` when `Some`, `issuer_delegate_cleared {sac}` when `None` |
 | `get_issuer_delegate(sac: Address)` | — | `Option<Address>` | — | — |
+| `set_coverage_target(sac: Address, target_bps: u32)` | asset's issuer | `()` | `AssetNotListed`, `InvalidCoverageTarget` | `coverage_target_set {sac} target_bps` |
+| `coverage_target(sac: Address)` | — | `Option<u32>` | — | — |
 | `can_post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidHash`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `RateLimited`, `TooManyReporters` | — |
 | `retract_reserve(reporter: Address, sac: Address)` | reporter | `()` | `AssetNotListed`, `NotReporter`, `NoReportToRetract` | `reserve_retracted {sac, tier} reporter, as_of` |
 | `can_post_reserve(reporter: Address, sac: Address, amount: i128, as_of: u64, doc_hash: BytesN<32>, doc_uri: String)` | — | `Result<(), LedgerError>` | `Paused`, `AssetNotListed`, `NotReporter`, `InvalidAmount`, `InvalidUri`, `FutureTimestamp`, `ImplausibleAmount`, `StaleReport`, `TooManyReporters` | — |
@@ -824,6 +837,14 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `coverage(sac, min_tier: Tier)` | — | `Option<Coverage>` | — | — |
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `bool` | — | — |
 | `sign_coverage(asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `Bytes` | — | — |
+
+An issuer can publish an off-chain or protocol-policy coverage objective for
+its listed SAC with `set_coverage_target`. The target is an informational
+policy value from `1` through `100_000` basis points (0.01% through 1,000%);
+`0` is rejected with `InvalidCoverageTarget`. Targets do not change
+`coverage`, `is_covered`, or any deposit gate. They are absent on newly listed
+assets until the issuer sets one, and `coverage_target` extends persistent
+TTL on reads of an existing target.
 
 | `is_covered(sac, min_bps: u32, max_age: u64, min_tier: Tier)` | — | `CoverageStatus` | — | — |
 | `set_ttl_grace(admin: Address, grace_ledgers: u32)` | admin | `()` | — | `ttl_grace_updated grace_ledgers` |
@@ -1132,7 +1153,10 @@ Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `NoReportToRetract = 23`, `TooManyReportersPerAsset = 24`,
 `UriTooShort = 25`, `InvalidHash = 26`, `AliasCycle = 27`,
 `AliasMaxDepthExceeded = 28`, `NoPreviousReport = 29`,
-`InvalidFeedKey = 30`, `RateLimited = 31`, `EmptyBatch = 32`.
+`InvalidFeedKey = 30`, `RateLimited = 31`, `EmptyBatch = 32`,
+`CoverageAboveCeiling = 33`, `GroupNotFound = 34`, `GroupAlreadyExists = 35`,
+`AlreadyGroupMember = 36`, `NotGroupMember = 37`,
+`CoverageWindowTooShort = 38`, `InvalidCoverageTarget = 39`.
 
 Causes, remedies and the order they are checked in: [ERRORS.md](ERRORS.md#ledgererror).
 
@@ -1429,6 +1453,8 @@ withdrawal delay a withdrawal must be requested before it can be executed.
 | `Admin` | instance | `Address` |
 | `PendingAdmin` | instance | `Address` proposed by `propose_admin` (absent means none) |
 | `Config` | instance | `VaultConfig` |
+| `SchemaVersion` | instance | `u32` (the latest schema initialized by this executable) |
+| `PendingUpgrade` | instance | `PendingUpgrade` |
 | `Paused` | instance | `bool` (absent means not paused) |
 | `WithdrawalDelay` | instance | `u64` seconds (absent means no delay) |
 | `Fee` | instance | `u32` basis points and the recipient (absent means no fee) |
@@ -1448,6 +1474,11 @@ withdrawal delay a withdrawal must be requested before it can be executed.
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier, approver: Address, large_withdrawal_threshold: i128)` | — | — | `InvalidThreshold` | — |
+| `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
+| `execute_upgrade()` | admin | `()` | `UpgradeNotProposed`, `UpgradeDelayNotElapsed` | `upgrade_executed {wasm_hash}` |
+| `cancel_upgrade()` | admin | `()` | `UpgradeNotProposed` | `upgrade_cancelled {wasm_hash}` |
+| `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
+| `migrate()` | admin | `()` | `InvalidSchemaVersion` | `schema_migrated old_version, new_version` |
 | `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered`, `ReserveAssetNotApproved`, `Paused` | `deposited {from} amount, balance_after`, `coverage_dropped {asset}` |
 | `withdraw(to: Address, amount: i128)` | to, and the approver when `amount > large_withdrawal_threshold` | `i128` new balance | `InvalidAmount`, `InsufficientBalance`, `StakeLocked`, `Paused` | `withdrawn {to} amount, balance_after` |
 | `request_withdraw(to: Address, amount: i128)` | to | `u64 available_at` | `InvalidAmount`, `InsufficientBalance`, `InvalidDelay`, `Paused` | `withdrawal_queued {to} amount, available_at` |
@@ -1477,6 +1508,19 @@ withdrawal delay a withdrawal must be requested before it can be executed.
 | `get_audit_log(start: u64, limit: u32)` | — | `Vec<AuditEntry>` | — | — |
 | `audit_log_count()` | — | `u64` | — | — |
 | `set_coverage_floor(floor_bps: u32)` | admin | `()` | `InvalidCoverageFloor` | `coverage_floor_set floor_bps` |
+
+The vault uses the same time-locked upgrade path as the registry and ledger:
+`propose_upgrade` records a wasm hash and execution ledger, and
+`execute_upgrade` installs it only after `UPGRADE_DELAY_LEDGERS` ledgers.
+`cancel_upgrade` clears a pending proposal. On a deployment upgraded from an
+older executable, `migrate` is required exactly once after installation.
+It initializes missing defaults and advances `SchemaVersion` from the old
+version to the current executable version; it never rewrites balances or
+withdrawal state. An old deployment with no `SchemaVersion` starts at `0`.
+Calling `migrate` at or above the current version is a no-op and emits no
+event. A schema version newer than the executable is rejected with
+`InvalidSchemaVersion`.
+
 | `coverage_floor_bps()` | — | `u32` | — | — |
 | `is_at_risk()` | — | `bool` | — | — |
 | `sync_at_risk()` | — | `bool` | — | `at_risk_changed at_risk` |
@@ -1574,8 +1618,12 @@ Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
 `InvalidDelay = 6`, `NoPendingWithdrawal = 7`,
 `WithdrawalDelayNotElapsed = 8`, `ReserveAssetNotApproved = 9`,
 `InvalidCoverageFloor = 10`, `InvalidLockDuration = 11`,
-`StakeLocked = 12`, `NotLocked = 13`, `InvalidFee = 14`. Causes and remedies, and the asset-contract errors a
-vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
+`StakeLocked = 12`, `NotLocked = 13`, `InvalidFee = 14`, `Paused = 15`,
+`EmergencyWithdrawalPending = 16`, `NoEmergencyWithdrawal = 17`,
+`EmergencyLocked = 18`, `UpgradeNotProposed = 19`,
+`UpgradeDelayNotElapsed = 20`, `InvalidSchemaVersion = 21`. Causes and
+remedies, and the asset-contract errors a vault call can surface:
+[ERRORS.md](ERRORS.md#vaulterror).
 `InsufficientBalance = 3`, `InvalidDelay = 4`, `NoPendingWithdrawal = 5`,
 `WithdrawalDelayNotElapsed = 6`. Causes and remedies, and the asset-contract
 errors a vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).

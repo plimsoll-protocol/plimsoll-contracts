@@ -84,7 +84,7 @@ pub struct DisputeRecord {
 }
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Coverage Ledger");
@@ -136,6 +136,8 @@ enum DataKey {
     Reporters(Address, Tier),
     /// The account the asset's issuer appointed to post `IssuerSigned` for it.
     IssuerDelegate(Address),
+    /// Informational issuer-defined coverage objective, in basis points.
+    CoverageTarget(Address),
     /// The N most recently posted reports across all assets (bounded at MAX_RECENT_REPORTS).
     RecentReports,
     /// An active dispute on a report: keyed by (sac, as_of).
@@ -219,6 +221,7 @@ pub enum LedgerError {
     AlreadyGroupMember = 36,
     NotGroupMember = 37,
     CoverageWindowTooShort = 38,
+    InvalidCoverageTarget = 39,
 }
 
 #[contractevent]
@@ -309,6 +312,14 @@ pub struct IssuerDelegateSet {
 pub struct IssuerDelegateCleared {
     #[topic]
     pub sac: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageTargetSet {
+    #[topic]
+    pub sac: Address,
+    pub target_bps: u32,
 }
 
 #[contractevent]
@@ -1748,6 +1759,9 @@ impl CoverageLedger {
             env.storage()
                 .persistent()
                 .remove(&DataKey::SupplyFeed(sac.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::CoverageTarget(sac.clone()));
             for tier in Tier::ALL_DESC {
                 env.storage()
                     .persistent()
@@ -3044,6 +3058,24 @@ impl CoverageLedger {
                 IssuerDelegateCleared { sac }.publish(&env);
             }
         }
+    }
+
+    /// Set the issuer's informational coverage objective for a listed asset.
+    pub fn set_coverage_target(env: Env, sac: Address, target_bps: u32) {
+        let asset = require_listed(&env, &sac);
+        asset.issuer.require_auth();
+        if target_bps == 0 || target_bps > 100_000 {
+            panic_with_error!(&env, LedgerError::InvalidCoverageTarget);
+        }
+        let key = DataKey::CoverageTarget(sac.clone());
+        write_persistent(&env, &key, &target_bps);
+        bump_instance(&env);
+        CoverageTargetSet { sac, target_bps }.publish(&env);
+    }
+
+    /// Return the issuer's informational coverage objective for `sac`.
+    pub fn coverage_target(env: Env, sac: Address) -> Option<u32> {
+        read_persistent(&env, &DataKey::CoverageTarget(sac))
     }
 
     /// The account the issuer of `sac` appointed to post for it, if any.

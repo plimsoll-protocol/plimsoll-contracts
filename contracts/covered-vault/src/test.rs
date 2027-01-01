@@ -14,6 +14,7 @@ use soroban_sdk::{
 const T0: u64 = 1_700_000_000;
 const DAY: u64 = 86_400;
 const UNIT: i128 = 10_000_000;
+const UPGRADE_WASM: &[u8] = include_bytes!("../../../testdata/upgrade.wasm");
 
 struct Fixture {
     env: Env,
@@ -569,7 +570,7 @@ fn can_deposit_uses_the_stored_min_tier() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.vault.version(), VERSION);
-    assert_eq!(f.vault.version(), 4);
+    assert_eq!(f.vault.version(), 5);
 }
 
 // ---- simulate_coverage ----------------------------------------------------
@@ -1502,4 +1503,82 @@ fn an_emergency_withdrawal_runs_while_the_vault_is_paused() {
         .ledger()
         .set_timestamp(T0 + EMERGENCY_WITHDRAWAL_DELAY_SECS);
     assert_eq!(f.vault.execute_emergency_withdrawal(), 60 * UNIT);
+}
+
+#[test]
+fn vault_migration_advances_the_schema_once() {
+    let f = setup();
+    f.env.as_contract(&f.vault.address, || {
+        f.env
+            .storage()
+            .instance()
+            .set(&DataKey::SchemaVersion, &4u32);
+    });
+    f.vault.migrate();
+    f.env.as_contract(&f.vault.address, || {
+        assert_eq!(
+            f.env
+                .storage()
+                .instance()
+                .get::<_, u32>(&DataKey::SchemaVersion),
+            Some(VERSION)
+        );
+    });
+    f.vault.migrate();
+}
+
+#[test]
+fn vault_migration_rejects_a_newer_schema() {
+    let f = setup();
+    f.env.as_contract(&f.vault.address, || {
+        f.env
+            .storage()
+            .instance()
+            .set(&DataKey::SchemaVersion, &(VERSION + 1));
+    });
+    assert_eq!(
+        f.vault.try_migrate(),
+        Err(Ok(VaultError::InvalidSchemaVersion.into()))
+    );
+}
+
+#[test]
+fn vault_upgrade_requires_a_proposal_and_waits_for_the_delay() {
+    let f = setup();
+    assert_eq!(
+        f.vault.try_execute_upgrade(),
+        Err(Ok(VaultError::UpgradeNotProposed.into()))
+    );
+
+    let hash = f.env.deployer().upload_contract_wasm(UPGRADE_WASM);
+    f.vault.propose_upgrade(&hash);
+    assert_eq!(
+        f.vault.pending_upgrade(),
+        Some(PendingUpgrade {
+            wasm_hash: hash.clone(),
+            executable_at_ledger: 1_000 + UPGRADE_DELAY_LEDGERS,
+        })
+    );
+    assert_eq!(
+        f.vault.try_execute_upgrade(),
+        Err(Ok(VaultError::UpgradeDelayNotElapsed.into()))
+    );
+
+    f.env
+        .ledger()
+        .set_sequence_number(1_000 + UPGRADE_DELAY_LEDGERS);
+    f.vault.execute_upgrade();
+}
+
+#[test]
+fn vault_upgrade_can_be_cancelled() {
+    let f = setup();
+    let hash = f.env.deployer().upload_contract_wasm(UPGRADE_WASM);
+    f.vault.propose_upgrade(&hash);
+    f.vault.cancel_upgrade();
+    assert_eq!(f.vault.pending_upgrade(), None);
+    assert_eq!(
+        f.vault.try_cancel_upgrade(),
+        Err(Ok(VaultError::UpgradeNotProposed.into()))
+    );
 }

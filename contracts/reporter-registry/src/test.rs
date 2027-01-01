@@ -1607,7 +1607,7 @@ fn reporters_from_before_the_index_join_it_when_re_set() {
 fn version_is_the_constant() {
     let (_env, _admin, client) = setup();
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 4);
+    assert_eq!(client.version(), 5);
 }
 
 #[test]
@@ -3122,4 +3122,57 @@ fn decay_does_not_apply_before_the_first_accepted_report() {
     env.ledger().set_sequence_number(100_000);
     assert_eq!(client.get_reporter_score(&who), 0);
     assert_eq!(client.last_report_ledger(&who), None);
+}
+
+#[test]
+fn jurisdiction_is_set_listed_cleared_and_removed_on_revoke() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    let jurisdiction = Symbol::new(&env, "US");
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+
+    client.set_reporter_jurisdiction(&reporter, &Some(jurisdiction.clone()));
+    assert_eq!(
+        client.get_reporter_jurisdiction(&reporter),
+        Some(jurisdiction.clone())
+    );
+    assert_eq!(
+        client.get_reporters_by_jurisdiction(&jurisdiction),
+        Vec::from_array(&env, [reporter.clone()])
+    );
+
+    client.set_reporter_jurisdiction(&reporter, &None);
+    assert_eq!(client.get_reporter_jurisdiction(&reporter), None);
+    assert!(client
+        .get_reporters_by_jurisdiction(&jurisdiction)
+        .is_empty());
+
+    client.set_reporter_jurisdiction(&reporter, &Some(jurisdiction.clone()));
+    client.revoke(&reporter);
+    assert_eq!(client.get_reporter_jurisdiction(&reporter), None);
+    assert!(client
+        .get_reporters_by_jurisdiction(&jurisdiction)
+        .is_empty());
+}
+
+#[test]
+fn jurisdiction_requires_a_registered_reporter() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    assert_eq!(
+        client.try_set_reporter_jurisdiction(&reporter, &Some(Symbol::new(&env, "US"))),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+}
+
+#[test]
+fn jurisdiction_rejects_an_empty_tag() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "Acme"));
+
+    assert_eq!(
+        client.try_set_reporter_jurisdiction(&reporter, &Some(Symbol::new(&env, ""))),
+        Err(Ok(RegistryError::InvalidJurisdiction.into()))
+    );
 }

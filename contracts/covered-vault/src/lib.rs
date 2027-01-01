@@ -9,16 +9,17 @@ mod health;
 pub use audit::{AuditAction, AuditEntry};
 
 use plimsoll_types::{
-    coverage_bps, CoverageLedgerClient, Tier, WithdrawalRequest, INSTANCE_EXTEND_TO,
-    INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    coverage_bps, CoverageLedgerClient, PendingUpgrade, Tier, WithdrawalRequest,
+    INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, token, Address, Env, Vec,
+    panic_with_error, token, Address, BytesN, ContractExecutable, Env, Vec,
 };
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// How long an emergency withdrawal must wait before it can run: 48 hours.
 /// Fixed rather than configurable, so an admin cannot shorten the window on
@@ -59,6 +60,8 @@ enum DataKey {
     /// normally; the pause is per-vault and does not pause the coverage ledger.
     Paused,
     Admin,
+    PendingUpgrade,
+    SchemaVersion,
     /// The one emergency withdrawal awaiting its time-lock. Absent means none
     /// is scheduled.
     EmergencyWithdrawal,
@@ -148,6 +151,38 @@ pub enum VaultError {
     NoEmergencyWithdrawal = 17,
     /// The scheduled emergency withdrawal has not served its time-lock.
     EmergencyLocked = 18,
+    UpgradeNotProposed = 19,
+    UpgradeDelayNotElapsed = 20,
+    InvalidSchemaVersion = 21,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeProposed {
+    #[topic]
+    pub wasm_hash: BytesN<32>,
+    pub executable_at_ledger: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeExecuted {
+    #[topic]
+    pub wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeCancelled {
+    #[topic]
+    pub wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemaMigrated {
+    pub old_version: u32,
+    pub new_version: u32,
 }
 
 #[contractevent]
@@ -355,6 +390,10 @@ fn bump_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+}
+
+fn pending_upgrade(env: &Env) -> Option<PendingUpgrade> {
+    env.storage().instance().get(&DataKey::PendingUpgrade)
 }
 
 fn paused_flag(env: &Env) -> bool {
@@ -703,6 +742,9 @@ impl CoveredVault {
         };
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::SchemaVersion, &VERSION);
         audit::record(&env, AuditAction::Initialized, &cfg.admin, 0);
         bump_instance(&env);
     }
@@ -712,6 +754,99 @@ impl CoveredVault {
             .instance()
             .get(&DataKey::Admin)
             .expect("admin is set in the constructor")
+    }
+
+    /// Advance the vault schema after an executable upgrade.
+    pub fn migrate(env: Env) {
+        admin(&env).require_auth();
+        let old_version = env
+            .storage()
+            .instance()
+            .get::<_, u32>(&DataKey::SchemaVersion)
+            .unwrap_or(0);
+        if old_version > VERSION {
+            panic_with_error!(&env, VaultError::InvalidSchemaVersion);
+        }
+        if old_version == VERSION {
+            return;
+        }
+        if !env.storage().instance().has(&DataKey::WithdrawalDelay) {
+            env.storage()
+                .instance()
+                .set(&DataKey::WithdrawalDelay, &0u64);
+        }
+        if !env
+            .storage()
+            .instance()
+            .has(&DataKey::ReserveWhitelistEnabled)
+        {
+            env.storage()
+                .instance()
+                .set(&DataKey::ReserveWhitelistEnabled, &false);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::SchemaVersion, &VERSION);
+        bump_instance(&env);
+        SchemaMigrated {
+            old_version,
+            new_version: VERSION,
+        }
+        .publish(&env);
+    }
+
+    pub fn propose_upgrade(env: Env, wasm_hash: BytesN<32>) {
+        admin(&env).require_auth();
+        let executable_at_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(UPGRADE_DELAY_LEDGERS);
+        env.storage().instance().set(
+            &DataKey::PendingUpgrade,
+            &PendingUpgrade {
+                wasm_hash: wasm_hash.clone(),
+                executable_at_ledger,
+            },
+        );
+        bump_instance(&env);
+        UpgradeProposed {
+            wasm_hash,
+            executable_at_ledger,
+        }
+        .publish(&env);
+    }
+
+    pub fn execute_upgrade(env: Env) {
+        admin(&env).require_auth();
+        let proposed = pending_upgrade(&env)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::UpgradeNotProposed));
+        if env.ledger().sequence() < proposed.executable_at_ledger {
+            panic_with_error!(&env, VaultError::UpgradeDelayNotElapsed);
+        }
+        env.storage().instance().remove(&DataKey::PendingUpgrade);
+        bump_instance(&env);
+        UpgradeExecuted {
+            wasm_hash: proposed.wasm_hash.clone(),
+        }
+        .publish(&env);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(proposed.wasm_hash));
+    }
+
+    pub fn cancel_upgrade(env: Env) {
+        admin(&env).require_auth();
+        let proposed = pending_upgrade(&env)
+            .unwrap_or_else(|| panic_with_error!(&env, VaultError::UpgradeNotProposed));
+        env.storage().instance().remove(&DataKey::PendingUpgrade);
+        bump_instance(&env);
+        UpgradeCancelled {
+            wasm_hash: proposed.wasm_hash,
+        }
+        .publish(&env);
+    }
+
+    pub fn pending_upgrade(env: Env) -> Option<PendingUpgrade> {
+        pending_upgrade(&env)
     }
 
     /// Freeze this vault: deposits and withdrawals are rejected until

@@ -443,6 +443,10 @@ impl CoverageLedger {
         read_persistent(&env, &DataKey::IssuerDelegate(sac))
     }
 
+    pub fn coverage_target(env: Env, sac: Address) -> Option<u32> {
+        read_persistent(&env, &DataKey::CoverageTarget(sac))
+    }
+
     pub fn pending_upgrade(env: Env) -> Option<PendingUpgrade> {
         let proposed = env.storage().instance().get(&DataKey::PendingUpgrade);
         if proposed.is_some() {

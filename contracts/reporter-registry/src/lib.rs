@@ -33,7 +33,7 @@ const MAX_TAGS: u32 = 5;
 const MAX_ENDORSEMENTS_PER_APPLICANT: u32 = 16;
 
 /// Contract version. Increment on every behavioural change.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 // Contract metadata for `stellar contract info meta`
 contractmeta!(key = "description", val = "Plimsoll Reporter Registry");
@@ -70,6 +70,10 @@ enum DataKey {
     Tags(Address),
     /// Reverse index: reporters currently holding a given category tag.
     Category(Symbol),
+    /// The geographic jurisdiction a reporter publishes for compliance filtering.
+    Jurisdiction(Address),
+    /// Reverse index: reporters currently holding a jurisdiction tag.
+    JurisdictionIndex(Symbol),
     /// The coverage-ledger contract trusted to report post/retract outcomes
     /// for reputation scoring.
     Ledger,
@@ -163,6 +167,7 @@ pub enum RegistryError {
     InvalidInactivityPolicy = 26,
     NotWhitelisted = 27,
     ReporterBanned = 28,
+    InvalidJurisdiction = 29,
 }
 
 #[contractevent]
@@ -343,6 +348,14 @@ pub struct ReporterTagsUpdated {
     #[topic]
     pub reporter: Address,
     pub tags: Vec<Symbol>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterJurisdictionSet {
+    #[topic]
+    pub reporter: Address,
+    pub jurisdiction: Option<Symbol>,
 }
 
 #[contractevent]
@@ -737,6 +750,15 @@ fn banned(env: &Env, reporter: &Address) -> bool {
 }
 
 fn deregister_one(env: &Env, reporter: Address) {
+    let jurisdiction_key = DataKey::Jurisdiction(reporter.clone());
+    if let Some(jurisdiction) = env
+        .storage()
+        .persistent()
+        .get::<_, Symbol>(&jurisdiction_key)
+    {
+        remove_from_jurisdiction(env, &jurisdiction, &reporter);
+        env.storage().persistent().remove(&jurisdiction_key);
+    }
     env.storage()
         .persistent()
         .remove(&DataKey::Reporter(reporter.clone()));
@@ -868,6 +890,45 @@ fn add_to_category(env: &Env, tag: &Symbol, reporter: &Address) {
 
 fn remove_from_category(env: &Env, tag: &Symbol, reporter: &Address) {
     let key = DataKey::Category(tag.clone());
+    let mut index = match env.storage().persistent().get::<_, Vec<Address>>(&key) {
+        Some(index) => index,
+        None => return,
+    };
+    if let Some(i) = index
+        .iter()
+        .position(|indexed| indexed == *reporter)
+        .and_then(|i| u32::try_from(i).ok())
+    {
+        index.remove(i);
+    }
+    if index.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &index);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+}
+
+fn add_to_jurisdiction(env: &Env, jurisdiction: &Symbol, reporter: &Address) {
+    let key = DataKey::JurisdictionIndex(jurisdiction.clone());
+    let mut index = env
+        .storage()
+        .persistent()
+        .get::<_, Vec<Address>>(&key)
+        .unwrap_or_else(|| Vec::new(env));
+    if !index.contains(reporter) {
+        index.push_back(reporter.clone());
+        env.storage().persistent().set(&key, &index);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+}
+
+fn remove_from_jurisdiction(env: &Env, jurisdiction: &Symbol, reporter: &Address) {
+    let key = DataKey::JurisdictionIndex(jurisdiction.clone());
     let mut index = match env.storage().persistent().get::<_, Vec<Address>>(&key) {
         Some(index) => index,
         None => return,
@@ -1568,6 +1629,25 @@ impl ReporterRegistry {
             &DataKey::DisplayName(from.clone()),
             &DataKey::DisplayName(to.clone()),
         );
+        if let Some(jurisdiction) = env
+            .storage()
+            .persistent()
+            .get::<_, Symbol>(&DataKey::Jurisdiction(from.clone()))
+        {
+            remove_from_jurisdiction(&env, &jurisdiction, &from);
+            add_to_jurisdiction(&env, &jurisdiction, &to);
+            env.storage()
+                .persistent()
+                .remove(&DataKey::Jurisdiction(from.clone()));
+            env.storage()
+                .persistent()
+                .set(&DataKey::Jurisdiction(to.clone()), &jurisdiction);
+            env.storage().persistent().extend_ttl(
+                &DataKey::Jurisdiction(to.clone()),
+                PERSISTENT_THRESHOLD,
+                PERSISTENT_EXTEND_TO,
+            );
+        }
         move_entry::<_, BytesN<32>>(
             &env,
             &DataKey::MetadataHash(from.clone()),
@@ -2008,6 +2088,62 @@ impl ReporterRegistry {
                 .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         }
         index.unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Set or clear a registered reporter's geographic jurisdiction tag.
+    pub fn set_reporter_jurisdiction(env: Env, reporter: Address, jurisdiction: Option<Symbol>) {
+        reporter.require_auth();
+        require_registered(&env, &reporter);
+        if jurisdiction.as_ref() == Some(&Symbol::new(&env, "")) {
+            panic_with_error!(&env, RegistryError::InvalidJurisdiction);
+        }
+        let key = DataKey::Jurisdiction(reporter.clone());
+        let old = env.storage().persistent().get::<_, Symbol>(&key);
+        if let Some(old_jurisdiction) = old.as_ref() {
+            remove_from_jurisdiction(&env, old_jurisdiction, &reporter);
+        }
+        match jurisdiction.as_ref() {
+            Some(new_jurisdiction) => {
+                env.storage().persistent().set(&key, new_jurisdiction);
+                env.storage().persistent().extend_ttl(
+                    &key,
+                    PERSISTENT_THRESHOLD,
+                    PERSISTENT_EXTEND_TO,
+                );
+                add_to_jurisdiction(&env, new_jurisdiction, &reporter);
+            }
+            None => env.storage().persistent().remove(&key),
+        }
+        bump_instance(&env);
+        ReporterJurisdictionSet {
+            reporter,
+            jurisdiction,
+        }
+        .publish(&env);
+    }
+
+    /// Get a reporter's geographic jurisdiction tag, if set.
+    pub fn get_reporter_jurisdiction(env: Env, reporter: Address) -> Option<Symbol> {
+        let key = DataKey::Jurisdiction(reporter);
+        let jurisdiction = env.storage().persistent().get::<_, Symbol>(&key);
+        if jurisdiction.is_some() {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        }
+        jurisdiction
+    }
+
+    /// Return every registered reporter currently carrying `jurisdiction`.
+    pub fn get_reporters_by_jurisdiction(env: Env, jurisdiction: Symbol) -> Vec<Address> {
+        let key = DataKey::JurisdictionIndex(jurisdiction);
+        let reporters = env.storage().persistent().get::<_, Vec<Address>>(&key);
+        if reporters.is_some() {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        }
+        reporters.unwrap_or_else(|| Vec::new(&env))
     }
 
     /// Commit to the SHA-256 of a metadata document the reporter pins on IPFS,

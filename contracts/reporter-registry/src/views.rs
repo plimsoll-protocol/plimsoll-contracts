@@ -142,6 +142,15 @@ impl ReporterRegistry {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    pub fn get_reporter_jurisdiction(env: Env, reporter: Address) -> Option<Symbol> {
+        read_persistent::<Symbol>(&env, &DataKey::Jurisdiction(reporter))
+    }
+
+    pub fn get_reporters_by_jurisdiction(env: Env, jurisdiction: Symbol) -> Vec<Address> {
+        read_persistent::<Vec<Address>>(&env, &DataKey::JurisdictionIndex(jurisdiction))
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
     pub fn pending_upgrade(env: Env) -> Option<PendingUpgrade> {
         let proposed = env.storage().instance().get(&DataKey::PendingUpgrade);
         if proposed.is_some() {

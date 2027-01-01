@@ -3332,7 +3332,7 @@ fn a_former_delegates_slot_is_reclaimed_when_the_tier_is_full() {
 fn version_is_the_constant() {
     let f = setup();
     assert_eq!(f.ledger.version(), VERSION);
-    assert_eq!(f.ledger.version(), 3);
+    assert_eq!(f.ledger.version(), 4);
 }
 
 #[test]
@@ -6280,4 +6280,29 @@ fn an_empty_group_has_no_coverage() {
         .create_asset_group(&g, &5_000u32, &86_400u64, &Tier::Transcribed);
     assert_eq!(f.ledger.group_coverage(&g), None);
     assert!(!f.ledger.is_group_covered(&g));
+}
+
+#[test]
+fn issuer_sets_and_reads_coverage_target() {
+    let f = setup();
+    f.ledger.list_asset(&f.sac, &None);
+
+    f.ledger.set_coverage_target(&f.sac, &100_000);
+    assert_eq!(f.ledger.coverage_target(&f.sac), Some(100_000));
+}
+
+#[test]
+fn coverage_target_rejects_zero_and_unlisted_assets() {
+    let f = setup();
+    f.ledger.list_asset(&f.sac, &None);
+    assert_eq!(
+        f.ledger.try_set_coverage_target(&f.sac, &0),
+        Err(Ok(LedgerError::InvalidCoverageTarget.into()))
+    );
+
+    let unlisted = Address::generate(&f.env);
+    assert_eq!(
+        f.ledger.try_set_coverage_target(&unlisted, &10_000),
+        Err(Ok(LedgerError::AssetNotListed.into()))
+    );
 }
