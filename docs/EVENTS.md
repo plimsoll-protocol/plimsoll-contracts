@@ -1075,7 +1075,7 @@ The shape of every event above is pinned by
 [`tests/events`](../tests/events/tests/snapshots.rs). It drives the ledger and
 the vault through every event they can emit, normalises addresses, byte arrays
 and strings to type placeholders, and compares the resulting topics and data
-to the checked-in files under [`tests/snapshots`](snapshots). A change to an
+to the checked-in files under [`tests/snapshots`](../tests/snapshots). A change to an
 event name, a topic's position or type, a data key, or a field's type fails
 that test, which is what makes an unintentional event-schema change fail CI.
 
